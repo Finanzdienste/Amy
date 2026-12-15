@@ -129,14 +129,58 @@ export const ARTEFAKT = {
   eager_input_streaming: true,
 };
 
+/*
+ * Ultracode: Claude kann große Aufgaben auf mehrere Helfer verteilen, die
+ * gleichzeitig arbeiten (eigene Anfragen an dasselbe Modell, mit Websuche,
+ * wenn sie an ist). Die Ergebnisse kommen als Werkzeugergebnis zurück, und
+ * Claude fügt sie zu einer Antwort zusammen.
+ */
+export const MAX_HELFER = 5;
+const HELFER_SYSTEM =
+  "Du bist ein Helfer in einem Team: Ein anderes Modell hat eine große " +
+  "Aufgabe aufgeteilt und dir einen Teil gegeben. Erledige genau diesen " +
+  "Auftrag gründlich und gib nur das Ergebnis zurück, vollständig, aber " +
+  "ohne Vorrede. Wenn du im Netz suchen kannst, nenne die Quellen mit Link.";
+export const HELFER = {
+  name: "helfer",
+  description:
+    "Verteilt eine große Aufgabe auf mehrere Helfer, die gleichzeitig und " +
+    "unabhängig voneinander arbeiten (Ultracode). Lohnt sich bei Aufgaben " +
+    "mit mehreren klar trennbaren Teilen: mehrere Dinge recherchieren oder " +
+    "vergleichen, ein langes Dokument in Abschnitten schreiben, ein Problem " +
+    "aus verschiedenen Blickwinkeln prüfen. Nicht für einfache Fragen. Jeder " +
+    `Auftrag muss für sich allein verständlich sein; höchstens ${MAX_HELFER} Aufträge.`,
+  input_schema: {
+    type: "object",
+    properties: {
+      auftraege: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            titel: { type: "string", description: "Ein paar Wörter, was der Helfer tut." },
+            auftrag: { type: "string", description: "Der vollständige Auftrag mit allem nötigen Hintergrund." },
+          },
+          required: ["titel", "auftrag"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["auftraege"],
+    additionalProperties: false,
+  },
+  strict: true,
+};
+
 /* Die Werkzeuge einer Anfrage – in fester Reihenfolge, damit sie im ganzen
  * Gespräch gleich bleiben, solange niemand etwas umstellt. */
-export function werkzeugeFuer(wahl: { modell: string; berater: boolean; websuche: boolean; gedaechtnis?: boolean }) {
+export function werkzeugeFuer(wahl: { modell: string; berater: boolean; websuche: boolean; gedaechtnis?: boolean; ultracode?: boolean }) {
   const liste: unknown[] = [];
   if (wahl.berater) liste.push(...WERKZEUGE);
   if (wahl.websuche) liste.push(...(/haiku/.test(wahl.modell) ? WEB_WERKZEUGE_EINFACH : WEB_WERKZEUGE));
   if (wahl.gedaechtnis) liste.push(ERINNERUNG);
   liste.push(ARTEFAKT);
+  if (wahl.ultracode) liste.push(HELFER);
   return liste;
 }
 
@@ -194,6 +238,8 @@ export type Kontext = {
   aufwand?: string;
   /** Websuche an (Vorgabe) oder aus; im Eingabefeld unter ＋ umstellbar. */
   websuche?: boolean;
+  /** Ultracode: große Aufgaben auf mehrere Helfer verteilen (Vorgabe aus). */
+  ultracode?: boolean;
   /** Gedächtnis an (Vorgabe) oder aus. */
   gedaechtnisAn?: boolean;
   /** Die Erinnerungen beim Anlegen des Gesprächs (festgehalten wie „Über mich“). */
@@ -230,6 +276,7 @@ export function einstellungenAus(kontext: Kontext) {
     modell: wahl.modell, aufwand, berater: wahl.berater,
     websuche: kontext.websuche !== false,
     gedaechtnis: kontext.gedaechtnisAn !== false,
+    ultracode: kontext.ultracode === true,
   };
 }
 
@@ -243,7 +290,7 @@ export function einstellungenAus(kontext: Kontext) {
  * Wer diesen Text ändert, ändert ihn auch für laufende Gespräche. Das geht,
  * kostet aber beim nächsten Mal in jedem dieser Gespräche den Zwischenspeicher.
  */
-export function systemText(kontext: Kontext, { berater = true, websuche = false, gedaechtnis = false } = {}): string {
+export function systemText(kontext: Kontext, { berater = true, websuche = false, gedaechtnis = false, ultracode = false } = {}): string {
   const teile = [
     "Du sprichst mit jemandem über eine kleine private Chat-App. " +
       "Antworte in der Sprache, in der man dir schreibt, und so lang, " +
@@ -285,6 +332,14 @@ export function systemText(kontext: Kontext, { berater = true, websuche = false,
       "weiterverwendet (Briefe, Pläne, Code, kleine Webseiten), in einer " +
       "eigenen Ansicht neben dem Gespräch.",
   );
+  if (ultracode) {
+    teile.push(
+      "Ultracode ist an: Mit dem Werkzeug helfer verteilst du große Aufgaben " +
+        "mit mehreren trennbaren Teilen auf Helfer, die gleichzeitig arbeiten, " +
+        "und fügst ihre Ergebnisse zu einer guten Antwort zusammen. Einfache " +
+        "Fragen beantwortest du wie sonst selbst.",
+    );
+  }
   const projekt = kontext.projekt;
   if (projekt?.name || projekt?.anweisungen) {
     teile.push(
@@ -608,6 +663,55 @@ export function erstelleHandler(env: Umgebung) {
         fallbacks: "default",
       });
 
+    // Ultracode: jeder Helfer ist eine eigene Anfrage an dasselbe Modell.
+    const helferAbbruch = new AbortController();
+    const helferArbeiten = async (
+      auftraege: { titel?: unknown; auftrag?: unknown }[],
+      sende: (e: unknown) => void,
+      nutzungen: unknown[],
+    ): Promise<{ content: string; is_error?: boolean }> => {
+      const liste = (Array.isArray(auftraege) ? auftraege : [])
+        .map((a) => ({ titel: String(a?.titel ?? "").slice(0, 200), auftrag: String(a?.auftrag ?? "") }))
+        .filter((a) => a.auftrag.trim())
+        .slice(0, MAX_HELFER);
+      if (!liste.length) return { content: "Keine Aufträge.", is_error: true };
+      sende({ t: "helfer", n: liste.length });
+      const web = wahl.websuche ? (/haiku/.test(wahl.modell) ? WEB_WERKZEUGE_EINFACH : WEB_WERKZEUGE) : [];
+      const ergebnisse = await Promise.all(liste.map(async (a) => {
+        try {
+          const verlauf: unknown[] = [{ role: "user", content: a.auftrag }];
+          let inhalt: { type: string; text?: string }[] = [];
+          for (let runde = 0; runde <= MAX_FORTSETZUNGEN; runde++) {
+            const s = client.beta.messages.stream({
+              model: wahl.modell,
+              max_tokens: 32000,
+              system: HELFER_SYSTEM + (eingabe.kontext?.datum ? ` Heute ist der ${eingabe.kontext.datum}.` : ""),
+              // deno-lint-ignore no-explicit-any
+              messages: [...verlauf, ...(inhalt.length ? [{ role: "assistant", content: inhalt }] : [])] as any,
+              // deno-lint-ignore no-explicit-any
+              ...(web.length ? { tools: web as any } : {}),
+              thinking: { type: "adaptive" },
+              output_config: { effort: wahl.aufwand as "medium" },
+              betas: BETAS,
+              fallbacks: "default",
+            }, { signal: helferAbbruch.signal });
+            const m = await s.finalMessage();
+            nutzungen.push(m.usage);
+            inhalt = [...inhalt, ...(m.content as { type: string; text?: string }[])];
+            if (m.stop_reason !== "pause_turn") break;
+          }
+          const text = inhalt.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+          return `## ${a.titel}\n\n${text.slice(0, 40_000) || "(kein Ergebnis)"}`;
+        } catch (fehler) {
+          if (!helferAbbruch.signal.aborted) console.error(fehler);
+          return `## ${a.titel}\n\n(Dieser Helfer ist gescheitert.)`;
+        } finally {
+          sende({ t: "helfer-fertig" });
+        }
+      }));
+      return { content: ergebnisse.join("\n\n") };
+    };
+
     let stream: ReturnType<typeof anfrage> | null = null;
     let abgebrochen = false;
     const kodierer = new TextEncoder();
@@ -689,7 +793,9 @@ export function erstelleHandler(env: Umgebung) {
               for (const a of aufrufe) {
                 let ergebnis: { content: string; is_error?: boolean };
                 try {
-                  ergebnis = await werkzeugAusfuehren(env, nutzer.id, a, sende);
+                  ergebnis = a.name === "helfer"
+                    ? await helferArbeiten(a.input?.auftraege as { titel?: unknown; auftrag?: unknown }[], sende, nutzungen)
+                    : await werkzeugAusfuehren(env, nutzer.id, a, sende);
                 } catch (fehler) {
                   console.error(fehler);
                   ergebnis = { content: "Das ging gerade nicht.", is_error: true };
@@ -726,6 +832,7 @@ export function erstelleHandler(env: Umgebung) {
         // schreiben lassen, das kostet sonst weiter.
         abgebrochen = true;
         stream?.abort();
+        helferAbbruch.abort();
       },
     });
 

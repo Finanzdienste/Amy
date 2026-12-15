@@ -332,6 +332,35 @@ test('Artefakt und Projekt: Werkzeug artefakt wird bestätigt, Projektanweisunge
   assert.match(system, /<projekt_anweisungen>\nImmer höflich, aber bestimmt\.\n<\/projekt_anweisungen>/);
 });
 
+test('Ultracode: Claude verteilt auf Helfer, die gleichzeitig arbeiten, und bekommt ihre Ergebnisse', async () => {
+  const vorher = attrappe.anfragen.length;
+  // Ohne Ultracode gibt es das Werkzeug nicht
+  await ereignisse(await post(funktion.url, { token: `tok-${AMY}`, koerper: frageAn('Hallo') }));
+  assert.equal(attrappe.anfragen.at(-1).koerper.tools.some((t) => t.name === 'helfer'), false);
+
+  const liste = await ereignisse(await post(funktion.url, {
+    token: `tok-${AMY}`,
+    koerper: { kontext: { ultracode: true, websuche: false }, nachrichten: [{ role: 'user', content: 'Vergleiche Äpfel und Birnen' }] },
+  }));
+  const anfragen = attrappe.anfragen.slice(vorher + 1);
+  const haupt = anfragen[0].koerper;
+  assert.ok(haupt.tools.some((t) => t.name === 'helfer' && t.strict));
+  assert.match(haupt.system[0].text, /Ultracode ist an/);
+  assert.ok(liste.some((e) => e.t === 'helfer' && e.n === 2));
+  assert.equal(liste.filter((e) => e.t === 'helfer-fertig').length, 2);
+  // Zwei Helfer mit ihrem Auftrag, ohne Werkzeuge (Websuche aus), dann die Hauptanfrage mit den Ergebnissen
+  const helfer = anfragen.filter((a) => /Helfer in einem Team/.test(a.koerper.system));
+  assert.deepEqual(helfer.map((a) => a.koerper.messages[0].content).sort(), ['Teilauftrag Birnen: Was spricht für Birnen?', 'Teilauftrag Äpfel: Was spricht für Äpfel?'].sort());
+  assert.ok(helfer.every((a) => !a.koerper.tools));
+  const fertig = liste.at(-1);
+  assert.equal(fertig.t, 'fertig');
+  const ergebnis = fertig.nachrichten[1].content[0];
+  assert.equal(ergebnis.type, 'tool_result');
+  assert.match(ergebnis.content, /## Äpfel prüfen\n\nAntwort \d+:[\s\S]*Teilauftrag Äpfel[\s\S]*## Birnen prüfen/);
+  // Die Kosten der Helfer zählen mit: Hauptanfrage zweimal, dazu zwei Helfer
+  assert.equal(fertig.nutzung.length, 4);
+});
+
 test('Abbruch durch die App bricht auch die Anfrage an die API ab', async () => {
   const ctrl = new AbortController();
   const antwort = await fetch(funktion.url, {

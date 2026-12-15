@@ -260,6 +260,9 @@ export async function starteAttrappe() {
         : /merk dir/i.test(frage) && hat('erinnerung') ? { name: 'erinnerung', input: { aktion: 'merken', text: frage.replace(/.*merk dir,?\s*/i, '') } }
           : /vergiss/i.test(frage) && hat('erinnerung') ? { name: 'erinnerung', input: { aktion: 'vergessen', text: frage.replace(/.*vergiss,?\s*/i, '') } }
             : /brief/i.test(frage) && hat('artefakt') ? { name: 'artefakt', input: { titel: 'Brief an die Hausverwaltung', art: 'dokument', sprache: '', inhalt: '# Brief\n\nSehr geehrte Damen und Herren,\n\n**bitte** reparieren Sie die Heizung.' } }
+              : /vergleiche/i.test(frage) && hat('helfer') ? { name: 'helfer', input: { auftraege: [
+                { titel: 'Äpfel prüfen', auftrag: 'Teilauftrag Äpfel: Was spricht für Äpfel?' },
+                { titel: 'Birnen prüfen', auftrag: 'Teilauftrag Birnen: Was spricht für Birnen?' }] } }
               : /webseite/i.test(frage) && hat('artefakt') ? { name: 'artefakt', input: { titel: 'Zähler', art: 'html', sprache: '', inhalt: '<button id="k" onclick="this.textContent=Number(this.textContent)+1">0</button>' } }
                 : null;
       // „aktuell“: Claude sucht im Netz (nur, wenn die Websuche dabei ist)

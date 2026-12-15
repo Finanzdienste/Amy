@@ -1970,3 +1970,115 @@ svg {
 .gefahr {
   color: var(--fehler);
 }
+
+/* ---------- Modellmenü wie bei Claude: Haken, Aufwand aufklappbar, Ultracode ---------- */
+
+.menue-punkt.mit-haken {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 0.6rem;
+}
+
+.menue-punkt.mit-haken > .menue-name,
+.menue-punkt.mit-haken > .menue-text {
+  grid-column: 1;
+}
+
+.menue-punkt.mit-haken .haken {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  fill: none;
+  stroke: var(--akzent);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#modellmenue .menue-punkt.an {
+  background: transparent;
+}
+
+#modellmenue .menue-punkt.an:hover {
+  background: var(--hover);
+}
+
+.menue-strich {
+  border: 0;
+  border-top: 1px solid var(--linie);
+  margin: 0.35rem 0.5rem;
+}
+
+.menue-wert {
+  margin-left: auto;
+  color: var(--text-leise);
+}
+
+.menue-zeile .pfeil {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  transition: transform 0.15s;
+}
+
+.menue-zeile .pfeil.offen {
+  transform: rotate(90deg);
+}
+
+.menue-unter {
+  padding-left: 0.6rem;
+}
+
+.menue-zeile.mit-text {
+  align-items: center;
+}
+
+.menue-zeile-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.menue-griff {
+  display: none;
+}
+
+.helfer-hinweis {
+  margin: 0 0 0.5rem;
+  font-size: 0.82rem;
+  color: var(--text-leise);
+}
+
+.helfer-hinweis ul {
+  margin: 0.3rem 0 0;
+  padding-left: 1.2rem;
+}
+
+/* Am Handy kommt das Modellmenü wie bei Claude als Blatt von unten */
+@media (max-width: 640px) {
+  #modellmenue {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 85dvh;
+    border-radius: 1.25rem 1.25rem 0 0;
+    border-bottom: 0;
+    padding: 0.3rem 0.6rem calc(env(safe-area-inset-bottom) + 0.8rem);
+    box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+    z-index: 60;
+  }
+
+  #modellmenue .menue-griff {
+    display: block;
+    width: 2.5rem;
+    height: 0.3rem;
+    border-radius: 999px;
+    background: var(--linie-stark);
+    margin: 0.4rem auto 0.6rem;
+  }
+}
