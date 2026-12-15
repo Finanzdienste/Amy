@@ -21,7 +21,7 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '12';
+export const FASSUNG = '13';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -265,7 +265,7 @@ async function zeigeApp() {
               </div>
               <span class="werkzeug-chip" id="chip-websuche" hidden>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg>
-                Websuche</span>
+                <span class="chip-text">Websuche</span></span>
               <input type="file" id="datei" accept="image/*,application/pdf" multiple hidden>
               <span class="lueckenfueller"></span>
               <div class="wahl-halter modell-halter">
@@ -938,7 +938,7 @@ function zeichneModellknopf() {
   const { modell, aufwand, websuche } = aktuelleWahl();
   const chip = $('#chip-websuche');
   if (chip) chip.hidden = !websuche;
-  knopf.innerHTML = `${maskiere(MODELLE[modell].kurz)}${aufwand === 'medium' ? '' : ` · ${maskiere(AUFWAENDE[aufwand].name)}`}
+  knopf.innerHTML = `<span class="knopf-modell-text">${maskiere(MODELLE[modell].kurz)}${aufwand === 'medium' ? '' : ` · ${maskiere(AUFWAENDE[aufwand].name)}`}</span>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
 }
 

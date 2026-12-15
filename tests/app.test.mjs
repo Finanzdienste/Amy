@@ -894,3 +894,21 @@ test('Einführung am Rechner: ohne Home-Bildschirm-Seite', async () => {
   assert.deepEqual(fehler, []);
   await kontext.close();
 });
+
+test('Menüs passen auch am Handy mit großer Schrift ganz auf den Bildschirm', async () => {
+  const { seite, kontext, fehler } = await neueSeite({ viewport: { width: 360, height: 700 }, hasTouch: true, isMobile: true });
+  await seite.addStyleTag({ content: 'html { font-size: 22px !important; }' });
+  await melde(seite, 'amy@test.de', 'geheim-amy');
+  assert.ok(await seite.evaluate(() => document.documentElement.scrollWidth) <= 360, 'Seite breiter als der Bildschirm');
+  for (const knopf of ['#knopf-modell', '#knopf-plus']) {
+    await seite.click(knopf);
+    const menue = knopf === '#knopf-modell' ? '#modellmenue' : '#plusmenue';
+    await seite.waitForSelector(`${menue}:not([hidden])`);
+    const r = await seite.$eval(menue, (m) => m.getBoundingClientRect().toJSON());
+    assert.ok(r.left >= 0 && r.right <= 360 && r.top >= 0, `${menue}: ${JSON.stringify(r)}`);
+    if (process.env.BILD) await seite.screenshot({ path: `${process.env.BILD}/${menue.slice(1)}.png` });
+    await seite.click(knopf);
+  }
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});

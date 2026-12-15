@@ -9,7 +9,7 @@
  * VERSION hochzählen, wenn Dateien dazukommen oder wegfallen.
  */
 
-const VERSION = 'v12';
+const VERSION = 'v13';
 const CACHE = `fragmal-${VERSION}`;
 
 const SHELL = [
