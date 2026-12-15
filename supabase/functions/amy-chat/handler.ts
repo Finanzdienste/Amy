@@ -66,7 +66,7 @@ export const HERZSCHLAG_MS = Number(globalThis.Deno?.env.get("HERZSCHLAG_MS")) |
 
 /* Obergrenze für eine Anfrage. Ein langes Gespräch mit viel Text liegt weit
  * darunter; das hier fängt nur Unsinn ab. */
-const MAX_BYTES = 12 * 1024 * 1024;
+const MAX_BYTES = 40 * 1024 * 1024; // mit Fotos und PDFs im Gespräch
 
 export type Umgebung = {
   anthropicKey?: string;

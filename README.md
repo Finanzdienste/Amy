@@ -25,13 +25,21 @@ Console, nicht über ein Claude-Abo.
   ☰ heraus, am Rechner steht sie links.
 - **Über mich:** Ein paar Sätze über sich, die Claude zu Beginn jedes neuen
   Gesprächs mitbekommt, etwa den Namen oder wie man Antworten am liebsten hat.
+- **Fotos und PDFs:** Über ＋ im Eingabefeld (oder Einfügen und
+  Hineinziehen) gehen bis zu 10 Anhänge mit einer Nachricht. Fotos werden vor
+  dem Senden verkleinert (längste Seite 1568 Pixel, JPEG), PDFs gehen bis
+  10 MB so, wie sie sind (`js/anhaenge.js`). Sie liegen als `image`- und
+  `document`-Blöcke in der Nachricht und mit dem Gespräch auf dem Gerät.
+- **Modellwahl im Eingabefeld**, wie bei Claude: Modell und Aufwand gelten
+  im offenen Gespräch ab der nächsten Frage und für neue Gespräche.
 - **Markdown:** Überschriften, Listen, Tabellen, Code und Links werden
   ordentlich dargestellt.
 - **Verbrauch:** Unter „Über mich & Einstellungen“ steht, was die Antworten
   auf diesem Gerät im laufenden Monat ungefähr gekostet haben.
 
-Noch nicht dabei sind Bilder und PDFs, Websuche und ein Gedächtnis über
-Gespräche hinweg. Das wäre der nächste Schritt.
+In Arbeit, damit die App wie Claude selbst aufgebaut ist: Seitenleiste mit
+Suche, Nachrichten bearbeiten und neu erzeugen, Websuche, Gedächtnis,
+Projekte und Artefakte.
 
 ## Einrichten
 
