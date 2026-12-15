@@ -2146,3 +2146,75 @@ svg {
   font-size: 0.85rem;
   text-decoration: none;
 }
+
+/* Modellmenü wie bei Claude: Titel mit ✕, darunter Karten */
+#modellmenue {
+  background: var(--leiste-grund);
+  padding: 0.4rem 0.6rem 0.7rem;
+}
+
+.menue-kopf {
+  display: grid;
+  grid-template-columns: 2.5rem 1fr 2.5rem;
+  align-items: center;
+  margin: 0 0 0.5rem;
+}
+
+.menue-kopf .knopf-icon {
+  grid-column: 1;
+}
+
+.menue-kopf-titel {
+  grid-column: 2;
+  text-align: center;
+  font-weight: 600;
+  font-size: 1.05rem;
+}
+
+.menue-karte {
+  margin: 0 0 0.55rem;
+  border-radius: 0.9rem;
+  background: var(--feld);
+  overflow: hidden;
+}
+
+.menue-karte > .menue-punkt,
+.menue-karte > .menue-zeile,
+.menue-karte .menue-unter > .menue-punkt {
+  border-radius: 0;
+  padding: 0.7rem 0.85rem;
+}
+
+.menue-karte > * + .menue-punkt,
+.menue-karte > .menue-zeile + .menue-punkt {
+  border-top: 1px solid var(--linie);
+}
+
+#modellmenue .menue-karte .menue-punkt.an > .menue-name,
+#modellmenue .menue-karte .menue-punkt.an > .menue-text {
+  color: var(--akzent);
+}
+
+.menue-karte .menue-unter {
+  padding-left: 0;
+  border-top: 1px solid var(--linie);
+}
+
+.menue-zeile[disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.menue-hinweis {
+  margin: -0.2rem 0.85rem 0.7rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+.menue-karte .menue-zeile .pfeil {
+  margin-left: auto;
+}
+
+.menue-karte .menue-wert + .pfeil {
+  margin-left: 0;
+}

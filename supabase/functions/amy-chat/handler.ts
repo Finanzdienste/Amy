@@ -258,23 +258,26 @@ export type Kontext = {
 };
 
 /*
- * Was in der App wählbar ist (Schlüssel = kontext.modell). Alles andere fällt
- * auf die Vorgabe zurück. Alle Paare sind gegen die echte API geprüft.
+ * Was in der App wählbar ist (Schlüssel = kontext.modell), wie bei Claude:
+ * Opus 5.5, Fable 5.2, Sonnet 5.5 und Haiku 5.5, unter „Weitere Modelle“
+ * Opus 5, Sonnet 5 und Opus 4.8. Alles andere fällt auf die Vorgabe zurück.
+ * Alle sind gegen die echte API geprüft.
  *
- *   Opus 5.5 mit Berater    Opus schreibt, fragt bei Schwierigem Fable 5.2.
- *   Opus 5.5 allein         ohne Berater.
- *   Sonnet 5.5 mit Berater  halb so teuer wie Opus, fragt Fable 5.2.
- *   Haiku 5.5               sehr schnell und fast umsonst, ohne Berater.
- *   Fable 5.2               Fable schreibt selbst. Doppelt so teuer, und auf
- *                           hohem Aufwand oft minutenlang; ein Berater ist
- *                           hier sinnlos (Fable nimmt nur sich selbst).
+ * Den Advisor (Opus fragt bei Schwierigem Fable 5.2) gibt es nicht mehr,
+ * wie bei Claude. Ältere Gespräche, in denen er schon geantwortet hat,
+ * behalten das Werkzeug, sonst nähme die API ihren Verlauf nicht mehr an.
+ * „claude-opus-5-5-allein“ stammt aus der Zeit mit Advisor und ist Opus 5.5.
+ * Ultracode gibt es wie bei Claude nur mit den aktuellen Modellen.
  */
-export const MODELLE: Record<string, { modell: string; berater: boolean }> = {
-  [MODELL]: { modell: MODELL, berater: true },
-  "claude-opus-5-5-allein": { modell: MODELL, berater: false },
-  "claude-sonnet-5-5": { modell: "claude-sonnet-5-5", berater: true },
-  "claude-haiku-5-5": { modell: "claude-haiku-5-5", berater: false },
-  [BERATER]: { modell: BERATER, berater: false },
+export const MODELLE: Record<string, { modell: string; aelter?: boolean }> = {
+  [MODELL]: { modell: MODELL },
+  "claude-opus-5-5-allein": { modell: MODELL },
+  [BERATER]: { modell: BERATER },
+  "claude-sonnet-5-5": { modell: "claude-sonnet-5-5" },
+  "claude-haiku-5-5": { modell: "claude-haiku-5-5" },
+  "claude-opus-5": { modell: "claude-opus-5", aelter: true },
+  "claude-sonnet-5": { modell: "claude-sonnet-5", aelter: true },
+  "claude-opus-4-8": { modell: "claude-opus-4-8", aelter: true },
 };
 export const AUFWAENDE = ["low", "medium", "high", "xhigh", "max"];
 
@@ -282,11 +285,11 @@ export function einstellungenAus(kontext: Kontext) {
   const wahl = MODELLE[kontext.modell ?? ""] ?? MODELLE[MODELL];
   const aufwand = AUFWAENDE.includes(kontext.aufwand ?? "") ? kontext.aufwand! : "medium";
   return {
-    modell: wahl.modell, aufwand, berater: wahl.berater,
+    modell: wahl.modell, aufwand, berater: false,
     websuche: kontext.websuche !== false,
     code: kontext.code !== false,
     gedaechtnis: kontext.gedaechtnisAn !== false,
-    ultracode: kontext.ultracode === true,
+    ultracode: kontext.ultracode === true && !wahl.aelter,
   };
 }
 
@@ -547,8 +550,12 @@ type Nachricht = { role: "user" | "assistant"; content: unknown };
 
 /* Hochgeladene Dateien (container_upload) tragen in der App ihren Namen mit;
  * die API kennt das Feld nicht. */
-export function ohneDateinamen(nachrichten: Nachricht[]): { nachrichten: Nachricht[]; mitDateien: boolean } {
+export function ohneDateinamen(nachrichten: Nachricht[]): { nachrichten: Nachricht[]; mitDateien: boolean; mitBerater: boolean } {
   let mitDateien = false;
+  const mitBerater = nachrichten.some((n) =>
+    Array.isArray(n.content) &&
+    (n.content as { type?: string; name?: string }[]).some((b) => b?.type === "advisor_tool_result" || (b?.type === "server_tool_use" && b.name === "advisor"))
+  );
   const neu = nachrichten.map((n) => {
     if (!Array.isArray(n.content)) return n;
     return {
@@ -560,7 +567,7 @@ export function ohneDateinamen(nachrichten: Nachricht[]): { nachrichten: Nachric
       }),
     };
   });
-  return { nachrichten: neu, mitDateien };
+  return { nachrichten: neu, mitDateien, mitBerater };
 }
 
 /* Die Dateien, die Code in einer Antwort erzeugt hat (Diagramme, Tabellen). */
@@ -711,7 +718,7 @@ export function erstelleHandler(env: Umgebung) {
     if (typeof geprueft === "string") {
       return json(400, { fehler: geprueft }, cors);
     }
-    const { nachrichten, mitDateien } = ohneDateinamen(geprueft);
+    const { nachrichten, mitDateien, mitBerater } = ohneDateinamen(geprueft);
 
     // Projektdateien vor die erste Frage
     const vorne = projektBloecke(eingabe.kontext?.projekt?.dateien);
@@ -726,6 +733,8 @@ export function erstelleHandler(env: Umgebung) {
     const wahl = einstellungenAus(eingabe.kontext ?? {});
     // Hochgeladene Dateien gehen nur mit Code ausführen
     if (mitDateien) wahl.code = true;
+    // Hat der Advisor in diesem Gespräch schon geantwortet, bleibt er dabei
+    if (mitBerater && (wahl.modell === MODELL || wahl.modell === "claude-sonnet-5-5")) wahl.berater = true;
     // Die Umgebung vom letzten Mal: Dateien und Variablen sind dann noch da.
     let container = wahl.code && /^container_[A-Za-z0-9]+$/.test(String((eingabe as { container?: unknown }).container ?? ""))
       ? String((eingabe as { container?: unknown }).container)

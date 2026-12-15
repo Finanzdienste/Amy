@@ -21,7 +21,7 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '15';
+export const FASSUNG = '16';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -35,38 +35,20 @@ const BEISPIELE = [
 const BEGRUESST = 'fragmal.begruesst';
 
 /* Wählbar in den Einstellungen. Die Funktion amy-chat prüft dieselbe Liste. */
+/* Die Modelle wie bei Claude: vier aktuelle, darunter „Weitere Modelle“.
+ * Den Advisor gibt es nicht mehr; „claude-opus-5-5-allein“ aus der Zeit
+ * davor ist einfach Opus 5.5. */
 const MODELLE = {
-  'claude-opus-5-5': {
-    kurz: 'Opus 5.5',
-    zeile: 'Für fast alles – fragt bei Schwierigem Fable um Rat',
-    name: 'Opus 5.5 mit Advisor (empfohlen)',
-    text: 'Opus antwortet. Mit dem Advisor (so heißt das bei Anthropic) kann Opus bei schwierigen Fragen zwischendurch Fable 5.2, das stärkste Modell, um Rat fragen – nur dann wird es teurer. Schnell und günstig.',
-  },
-  'claude-opus-5-5-allein': {
-    kurz: 'Opus 5.5 ohne Advisor',
-    zeile: 'Nur Opus, etwas schneller und günstiger',
-    name: 'Opus 5.5 ohne Advisor',
-    text: 'Nur Opus, ohne Rückfrage bei Fable. Etwas schneller und günstiger, bei kniffligen Fragen etwas schwächer.',
-  },
-  'claude-sonnet-5-5': {
-    kurz: 'Sonnet 5.5',
-    zeile: 'Halb so teuer wie Opus und flott',
-    name: 'Sonnet 5.5 mit Advisor (sparsam)',
-    text: 'Halb so teuer wie Opus und flott. Mit dem Advisor fragt Sonnet bei schwierigen Fragen Fable 5.2 um Rat.',
-  },
-  'claude-haiku-5-5': {
-    kurz: 'Haiku 5.5',
-    zeile: 'Blitzschnell, kostet fast nichts',
-    name: 'Haiku 5.5 (blitzschnell)',
-    text: 'Das kleinste Modell: sehr schnell und kostet fast nichts. Gut für schnelle Fragen, nicht für Knifflige.',
-  },
-  'claude-fable-5-2': {
-    kurz: 'Fable 5.2',
-    zeile: 'Das stärkste – langsamer und doppelt so teuer',
-    name: 'Fable 5.2 (das stärkste)',
-    text: 'Fable antwortet selbst. Etwa doppelt so teuer und spürbar langsamer – lohnt sich für wirklich knifflige Sachen.',
-  },
+  'claude-opus-5-5': { kurz: 'Opus 5.5', zeile: 'Für komplexe Arbeit und alltägliche Aufgaben' },
+  'claude-fable-5-2': { kurz: 'Fable 5.2', zeile: 'Für deine schwierigsten Herausforderungen' },
+  'claude-sonnet-5-5': { kurz: 'Sonnet 5.5', zeile: 'Am effizientesten für einfachere Aufgaben' },
+  'claude-haiku-5-5': { kurz: 'Haiku 5.5', zeile: 'Am schnellsten für schnelle Antworten' },
+  'claude-opus-5': { kurz: 'Opus 5', zeile: 'Das Opus vor Opus 5.5', aelter: true },
+  'claude-sonnet-5': { kurz: 'Sonnet 5', zeile: 'Das Sonnet vor Sonnet 5.5', aelter: true },
+  'claude-opus-4-8': { kurz: 'Opus 4.8', zeile: 'Ein älteres Opus', aelter: true },
 };
+const ALTE_NAMEN = { 'claude-opus-5-5-allein': 'claude-opus-5-5' };
+const modellAus = (k) => (MODELLE[ALTE_NAMEN[k] || k] ? ALTE_NAMEN[k] || k : null);
 const AUFWAENDE = {
   low: { name: 'Niedrig', text: 'Schnelle, kurze Antworten mit wenig Nachdenken.' },
   medium: { name: 'Mittel (empfohlen)', text: 'Für die meisten Gespräche genau richtig.' },
@@ -302,7 +284,7 @@ async function zeigeApp() {
   ladeGedaechtnis();
   zustand.gespraeche = gespraeche;
   zustand.ueberMich = ueberMich || '';
-  zustand.modell = MODELLE[modell] ? modell : VORGABE.modell;
+  zustand.modell = modellAus(modell) || VORGABE.modell;
   zustand.aufwand = AUFWAENDE[aufwand] ? aufwand : VORGABE.aufwand;
   zustand.aktuell = null;
   speicher.dauerhaftBitten();
@@ -982,13 +964,18 @@ function zeichneAnhaenge() {
 function aktuelleWahl() {
   const k = zustand.aktuell?.kontext;
   return {
-    modell: MODELLE[k?.modell] ? k.modell : zustand.modell,
+    modell: modellAus(k?.modell) || zustand.modell,
     aufwand: AUFWAENDE[k?.aufwand] ? k.aufwand : zustand.aufwand,
     // Ältere Gespräche ohne Angabe: Websuche an, wie in der Funktion
     websuche: k ? k.websuche !== false : zustand.websuche,
     code: k ? k.code !== false : zustand.code,
     ultracode: k ? k.ultracode === true : zustand.ultracode,
   };
+}
+
+/* Ultracode gibt es wie bei Claude nur mit den aktuellen Modellen. */
+function ultracodeMoeglich(modell) {
+  return !MODELLE[modell]?.aelter;
 }
 
 const akt0 = (e) => e.target.closest('[data-act]')?.dataset.act;
@@ -1036,33 +1023,53 @@ function zeichneModellmenue(offen) {
   if (!offen) return;
   const { modell, aufwand, ultracode } = aktuelleWahl();
   const kurzName = (a) => a.name.replace(/ \(.*\)$/, '');
-  // Wie bei Claude: eine Liste mit Haken, darunter Aufwand (aufklappbar) und Ultracode
-  menue.innerHTML = `
-    <div class="menue-griff" aria-hidden="true"></div>
-    ${Object.entries(MODELLE).map(([k, m]) => `
+  const haken = '<svg class="haken" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const pfeil = (offen) => `<svg class="pfeil${offen ? ' offen' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
+  const zeile = ([k, m]) => `
       <button type="button" role="menuitemradio" aria-checked="${k === modell}" class="menue-punkt mit-haken${k === modell ? ' an' : ''}"
         data-act="waehle-modell" data-wert="${k}">
         <span class="menue-name">${maskiere(m.kurz)}</span>
         <span class="menue-text">${maskiere(m.zeile)}</span>
-        ${k === modell ? '<svg class="haken" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : ''}
-      </button>`).join('')}
-    <hr class="menue-strich">
-    <button type="button" class="menue-zeile" data-act="aufwand-umschalten" aria-expanded="${Boolean(zustand.aufwandOffen)}">
-      Aufwand <span class="menue-wert">${maskiere(kurzName(AUFWAENDE[aufwand]))}</span>
-      <svg class="pfeil${zustand.aufwandOffen ? ' offen' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
-    </button>
-    ${zustand.aufwandOffen ? `<div class="menue-unter">${Object.entries(AUFWAENDE).map(([k, a]) => `
-      <button type="button" role="menuitemradio" aria-checked="${k === aufwand}" class="menue-punkt mit-haken${k === aufwand ? ' an' : ''}"
-        data-act="waehle-aufwand" data-wert="${k}">
-        <span class="menue-name">${maskiere(kurzName(a))}</span>
-        <span class="menue-text">${maskiere(a.text)}</span>
-        ${k === aufwand ? '<svg class="haken" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : ''}
-      </button>`).join('')}</div>` : ''}
-    <button type="button" role="menuitemcheckbox" aria-checked="${ultracode}" class="menue-zeile mit-text" data-act="ultracode-umschalten">
-      <span class="menue-zeile-text"><span>Ultracode</span>
-        <span class="menue-text">Große Aufgaben teilt Claude auf mehrere Helfer auf, die gleichzeitig arbeiten. Gründlicher, aber langsamer und deutlich teurer.</span></span>
-      <span class="schalter${ultracode ? ' an' : ''}" aria-hidden="true"><span></span></span>
-    </button>`;
+        ${k === modell ? haken : ''}
+      </button>`;
+  const alle = Object.entries(MODELLE);
+  // Ist ein älteres Modell gewählt, steht „Weitere Modelle“ gleich offen
+  const weitereOffen = zustand.weitereOffen ?? Boolean(MODELLE[modell]?.aelter);
+  const uc = ultracodeMoeglich(modell);
+  // Wie bei Claude: Titel mit ✕, dann Karten für Modelle, Aufwand, Ultracode und weitere Modelle
+  menue.innerHTML = `
+    <div class="menue-griff" aria-hidden="true"></div>
+    <div class="menue-kopf">
+      <button type="button" class="knopf-icon" data-act="modellmenue-zu" aria-label="Schließen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <span class="menue-kopf-titel">Modell</span>
+    </div>
+    <div class="menue-karte">${alle.filter(([, m]) => !m.aelter).map(zeile).join('')}</div>
+    <div class="menue-karte">
+      <button type="button" class="menue-zeile" data-act="aufwand-umschalten" aria-expanded="${Boolean(zustand.aufwandOffen)}">
+        Aufwand <span class="menue-wert">${maskiere(kurzName(AUFWAENDE[aufwand]))}</span>${pfeil(zustand.aufwandOffen)}
+      </button>
+      ${zustand.aufwandOffen ? `<div class="menue-unter">${Object.entries(AUFWAENDE).map(([k, a]) => `
+        <button type="button" role="menuitemradio" aria-checked="${k === aufwand}" class="menue-punkt mit-haken${k === aufwand ? ' an' : ''}"
+          data-act="waehle-aufwand" data-wert="${k}">
+          <span class="menue-name">${maskiere(kurzName(a))}</span>
+          <span class="menue-text">${maskiere(a.text)}</span>
+          ${k === aufwand ? haken : ''}
+        </button>`).join('')}</div>` : ''}
+    </div>
+    <div class="menue-karte">
+      <button type="button" role="menuitemcheckbox" aria-checked="${uc && ultracode}" class="menue-zeile" data-act="ultracode-umschalten"${uc ? '' : ' disabled'}>
+        Ultracode
+        <span class="schalter${uc && ultracode ? ' an' : ''}" aria-hidden="true"><span></span></span>
+      </button>
+    </div>
+    <p class="menue-hinweis">Für große Aufgaben. Bei älteren Modellen nicht verfügbar.</p>
+    <div class="menue-karte">
+      <button type="button" class="menue-zeile" data-act="weitere-umschalten" aria-expanded="${weitereOffen}">
+        Weitere Modelle ${pfeil(weitereOffen)}
+      </button>
+      ${weitereOffen ? alle.filter(([, m]) => m.aelter).map(zeile).join('') : ''}
+    </div>`;
 }
 
 async function waehle(art, wert) {
@@ -1401,9 +1408,9 @@ function oeffneEinstellungen() {
       <p class="klein">Gilt ab dem nächsten neuen Gespräch. Laufende Gespräche bleiben, wie sie angefangen haben.</p>
       <label class="wahl">Modell
         <select id="wahl-modell">${Object.entries(MODELLE).map(([k, m]) =>
-          `<option value="${k}"${k === zustand.modell ? ' selected' : ''}>${m.name}</option>`).join('')}</select>
+          `<option value="${k}"${k === zustand.modell ? ' selected' : ''}>${m.kurz}</option>`).join('')}</select>
       </label>
-      <p class="klein" id="wahl-modell-text">${MODELLE[zustand.modell].text}</p>
+      <p class="klein" id="wahl-modell-text">${MODELLE[zustand.modell].zeile}</p>
       <label class="wahl">Aufwand
         <select id="wahl-aufwand">${Object.entries(AUFWAENDE).map(([k, a]) =>
           `<option value="${k}"${k === zustand.aufwand ? ' selected' : ''}>${a.name}</option>`).join('')}</select>
@@ -1444,7 +1451,7 @@ async function speichereWahl(feld) {
   if (feld.id === 'wahl-modell' && MODELLE[feld.value]) {
     zustand.modell = feld.value;
     await speicher.setzeEinstellung(id, 'modell', feld.value);
-    $('#wahl-modell-text').textContent = MODELLE[feld.value].text;
+    $('#wahl-modell-text').textContent = MODELLE[feld.value].zeile;
   }
   if (feld.id === 'wahl-aufwand' && AUFWAENDE[feld.value]) {
     zustand.aufwand = feld.value;
@@ -1571,6 +1578,14 @@ app.addEventListener('click', async (e) => {
   if (akt === 'aufwand-umschalten') {
     zustand.aufwandOffen = !zustand.aufwandOffen;
     zeichneModellmenue(true);
+  }
+  if (akt === 'weitere-umschalten') {
+    zustand.weitereOffen = !(zustand.weitereOffen ?? Boolean(MODELLE[aktuelleWahl().modell]?.aelter));
+    zeichneModellmenue(true);
+  }
+  if (akt === 'modellmenue-zu') {
+    zeichneModellmenue(false);
+    $('#knopf-modell')?.focus();
   }
 
   if (akt === 'vergiss') await ladeGedaechtnis({ art: 'gedaechtnis-vergessen', id: Number(ziel.dataset.id) });
