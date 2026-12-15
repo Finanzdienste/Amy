@@ -98,3 +98,11 @@ export function anhaengeAus(inhalt) {
 }
 
 export const datenUrl = (a) => `data:${a.medienTyp};base64,${a.daten}`;
+
+/* Für Projekte gehen auch Textdateien (txt, md, csv, json), bis 500 KB. */
+export async function projektDateiLesen(datei) {
+  const textArtig = /^text\//.test(datei.type) || /\.(txt|md|markdown|csv|json)$/i.test(datei.name || '');
+  if (!textArtig) return anhangLesen(datei);
+  if (datei.size > 500 * 1024) throw new AnhangFehler(`„${datei.name}“ ist zu groß (Text höchstens 500 KB).`);
+  return { art: 'text', name: datei.name || 'Text.txt', medienTyp: 'text/plain', daten: await datei.text() };
+}

@@ -71,7 +71,10 @@ function lesen(req) {
 const warte = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function letzteFrage(nachrichten) {
-  const n = nachrichten.findLast((m) => m.role === 'user');
+  // Die letzte echte Frage, nicht die Ergebnisse eigener Werkzeuge
+  const n = nachrichten.findLast((m) => m.role === 'user' &&
+    (typeof m.content === 'string' || m.content.some((b) => b.type === 'text'))) ??
+    nachrichten.findLast((m) => m.role === 'user' && !m.content.some((b) => b.type === 'tool_result'));
   if (typeof n.content === 'string') return n.content;
   return n.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
 }
@@ -79,6 +82,8 @@ function letzteFrage(nachrichten) {
 export async function starteAttrappe() {
   const anfragen = [];
   const kosten = [];
+  const gedaechtnis = []; // { id, nutzer, text, zeit }
+  let gedaechtnisId = 0;
   const modellAbfragen = [];
   const netz = new Map();
   const netzAbrufe = [];
@@ -161,6 +166,29 @@ export async function starteAttrappe() {
         return;
       }
       const daten = roh ? JSON.parse(roh) : {};
+      if (url.pathname === '/rest/v1/fragmal_gedaechtnis') {
+        const nutzer = (url.searchParams.get('nutzer') || '').replace(/^eq\./, '');
+        if (req.method === 'GET') {
+          json(200, gedaechtnis.filter((e) => e.nutzer === nutzer).map(({ id, text, zeit }) => ({ id, text, zeit })));
+          return;
+        }
+        if (req.method === 'POST') {
+          gedaechtnis.push({ id: ++gedaechtnisId, nutzer: daten.nutzer, text: daten.text, zeit: new Date().toISOString() });
+          res.writeHead(201);
+          res.end();
+          return;
+        }
+        if (req.method === 'DELETE') {
+          const id = url.searchParams.get('id');
+          const text = url.searchParams.get('text');
+          const passt = (e) => e.nutzer === nutzer &&
+            (!id || (id === 'gt.0' ? e.id > 0 : `eq.${e.id}` === id)) && (!text || `eq.${e.text}` === text);
+          const weg = gedaechtnis.filter(passt);
+          for (const e of weg) gedaechtnis.splice(gedaechtnis.indexOf(e), 1);
+          json(200, weg);
+          return;
+        }
+      }
       if (url.pathname === '/rest/v1/fragmal_kosten' && req.method === 'POST') {
         kosten.push({ ...daten, zeit: new Date().toISOString() });
         res.writeHead(201);
@@ -223,11 +251,41 @@ export async function starteAttrappe() {
       const langsam = /langsam/i.test(frage);
       const berater = /berater|pause/i.test(frage);
       const pausiert = /pause/i.test(frage) && !fortsetzung;
+      // Eigene Werkzeuge: „merk dir“ → erinnerung, „brief“ → artefakt. Kommt
+      // die Anfrage mit dem Ergebnis zurück, antwortet Claude mit Text.
+      const nachWerkzeug = koerper.messages.at(-1).role === 'user' && Array.isArray(koerper.messages.at(-1).content) &&
+        koerper.messages.at(-1).content.some((b) => b.type === 'tool_result');
+      const hat = (name) => (koerper.tools || []).some((t) => t.name === name);
+      const werkzeugAufruf = nachWerkzeug ? null
+        : /merk dir/i.test(frage) && hat('erinnerung') ? { name: 'erinnerung', input: { aktion: 'merken', text: frage.replace(/.*merk dir,?\s*/i, '') } }
+          : /vergiss/i.test(frage) && hat('erinnerung') ? { name: 'erinnerung', input: { aktion: 'vergessen', text: frage.replace(/.*vergiss,?\s*/i, '') } }
+            : /brief/i.test(frage) && hat('artefakt') ? { name: 'artefakt', input: { titel: 'Brief an die Hausverwaltung', art: 'dokument', sprache: '', inhalt: '# Brief\n\nSehr geehrte Damen und Herren,\n\n**bitte** reparieren Sie die Heizung.' } }
+              : /webseite/i.test(frage) && hat('artefakt') ? { name: 'artefakt', input: { titel: 'Zähler', art: 'html', sprache: '', inhalt: '<button id="k" onclick="this.textContent=Number(this.textContent)+1">0</button>' } }
+                : null;
+      // „aktuell“: Claude sucht im Netz (nur, wenn die Websuche dabei ist)
+      const sucht = /aktuell/i.test(frage) && !fortsetzung && (koerper.tools || []).some((t) => t.name === 'web_search');
 
       const stuecke = langsam ? Array.from({ length: 200 }, (_, i) => `Wort${i} `) : text.match(/.{1,12}/gs);
 
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'request-id': `req_${nr}` });
       const sende = (typ, daten) => res.write(`event: ${typ}\ndata: ${JSON.stringify({ type: typ, ...daten })}\n\n`);
+      if (werkzeugAufruf) {
+        sende('message_start', {
+          message: { id: `msg_${nr}`, type: 'message', role: 'assistant', model: koerper.model, content: [], stop_reason: null, stop_sequence: null,
+            usage: { input_tokens: 1000, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+        });
+        sende('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+        sende('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Mache ich. ' } });
+        sende('content_block_stop', { index: 0 });
+        sende('content_block_start', { index: 1, content_block: { type: 'tool_use', id: `toolu_${nr}`, name: werkzeugAufruf.name, input: {} } });
+        sende('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(werkzeugAufruf.input) } });
+        sende('content_block_stop', { index: 1 });
+        sende('message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 80 } });
+        sende('message_stop', {});
+        eintrag.fertig = true;
+        res.end();
+        return;
+      }
       let index = 0;
       const block = (inhalt) => {
         sende('content_block_start', { index, content_block: inhalt });
@@ -244,6 +302,10 @@ export async function starteAttrappe() {
       });
       if (!fortsetzung) {
         sende('content_block_start', { index, content_block: { type: 'thinking', thinking: '', signature: '' } });
+        // „gedanken“: eine Zusammenfassung der Gedanken (display: summarized)
+        if (/gedanken/i.test(frage)) {
+          sende('content_block_delta', { index, delta: { type: 'thinking_delta', thinking: 'Ich überlege, **was gemeint ist**.' } });
+        }
         sende('content_block_delta', { index, delta: { type: 'signature_delta', signature: `sig-${nr}` } });
         sende('content_block_stop', { index });
         index++;
@@ -271,14 +333,31 @@ export async function starteAttrappe() {
           content: { type: 'advisor_redacted_result', encrypted_content: `enc-${nr}`, stop_reason: 'end_turn' },
         });
       }
-      sende('content_block_start', { index, content_block: { type: 'text', text: '' } });
+      const QUELLE = { url: 'https://beispiel.de/nachrichten', title: 'Beispiel-Nachrichten' };
+      if (sucht) {
+        sende('content_block_start', { index, content_block: { type: 'server_tool_use', id: `srvtoolu_s${nr}`, name: 'web_search', input: {} } });
+        sende('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: '{"query":"aktuelle Nachrichten"}' } });
+        sende('content_block_stop', { index });
+        index++;
+        block({
+          type: 'web_search_tool_result', tool_use_id: `srvtoolu_s${nr}`,
+          content: [
+            { type: 'web_search_result', ...QUELLE, encrypted_content: 'enc', page_age: '1 day' },
+            { type: 'web_search_result', url: 'https://zweite.de/', title: 'Zweite Seite', encrypted_content: 'enc2', page_age: null },
+          ],
+        });
+      }
+      sende('content_block_start', { index, content_block: { type: 'text', text: '', ...(sucht ? { citations: [] } : {}) } });
+      if (sucht) {
+        sende('content_block_delta', { index, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', ...QUELLE, cited_text: 'Heute ist viel los.', encrypted_index: 'ei' } } });
+      }
       for (const s of stuecke) {
         if (res.destroyed) return;
         sende('content_block_delta', { index, delta: { type: 'text_delta', text: s } });
         await warte(langsam ? 40 : 5);
       }
       sende('content_block_stop', { index });
-      const usage = { output_tokens: 500 };
+      const usage = { output_tokens: 500, ...(sucht ? { server_tool_use: { web_search_requests: 1 } } : {}) };
       if (berater) {
         usage.iterations = [
           { type: 'message', input_tokens: 1000, output_tokens: 500, cache_creation_input_tokens: 0, cache_read_input_tokens: 2000 },
@@ -301,6 +380,7 @@ export async function starteAttrappe() {
     url: `http://127.0.0.1:${port}`,
     anfragen,
     kosten,
+    gedaechtnis,
     modellAbfragen,
     netz,
     netzAbrufe,

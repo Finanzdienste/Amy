@@ -21,8 +21,24 @@ Console, nicht über ein Claude-Abo.
   Eingabefeld; abgeschickt wird erst mit ↑.
 - **Gespräche** wie im gewohnten Chat. Die Antwort erscheint, während sie
   entsteht, und lässt sich mit dem Stopp-Knopf anhalten.
-- **Mehrere Gespräche** in einer Liste. Auf dem Handy zieht man sie über
-  ☰ heraus, am Rechner steht sie links.
+- **Seitenleiste wie bei Claude:** Gespräche nach Heute, Gestern, Letzte
+  7 Tage, Letzte 30 Tage und Monaten, eine Suche über Titel und Text und
+  zum Umbenennen der Stift (oder ein Tipp auf den Titel oben). Auf dem Handy
+  zieht man sie über ☰ heraus, am Rechner steht sie links.
+- **Bearbeiten und neu erzeugen:** Eine Frage lässt sich bearbeiten, eine
+  Antwort neu erzeugen. Beides gibt eine neue Version ab dieser Stelle; die
+  alte bleibt und kommt mit ‹ › zurück (`js/verlauf.js`). Für die API ist
+  jeder Weg ein normales Gespräch, vorne unverändert.
+- **Websuche wie bei Claude:** Claude kann im Netz suchen (`web_search`)
+  und Seiten lesen (`web_fetch`), wenn eine Frage aktuelle Angaben braucht.
+  Während der Suche steht „sucht im Netz“ da, unter der Antwort die Quellen
+  (Zitate, sonst gelesene Seiten, sonst die ersten Treffer). Unter ＋ lässt
+  sie sich ausschalten; das gilt im Gespräch ab der nächsten Frage und für
+  neue Gespräche. Eine Suche kostet 1 Cent extra; Haiku nutzt die einfachen
+  Fassungen der Werkzeuge.
+- **Gedanken zum Aufklappen:** Die Funktion holt eine Zusammenfassung von
+  Claudes Denken (`display: "summarized"`) und schickt sie mit; die App zeigt
+  sie wie Claude über der Antwort, zugeklappt.
 - **Über mich:** Ein paar Sätze über sich, die Claude zu Beginn jedes neuen
   Gesprächs mitbekommt, etwa den Namen oder wie man Antworten am liebsten hat.
 - **Fotos und PDFs:** Über ＋ im Eingabefeld (oder Einfügen und
@@ -37,9 +53,21 @@ Console, nicht über ein Claude-Abo.
 - **Verbrauch:** Unter „Über mich & Einstellungen“ steht, was die Antworten
   auf diesem Gerät im laufenden Monat ungefähr gekostet haben.
 
-In Arbeit, damit die App wie Claude selbst aufgebaut ist: Seitenleiste mit
-Suche, Nachrichten bearbeiten und neu erzeugen, Websuche, Gedächtnis,
-Projekte und Artefakte.
+- **Gedächtnis:** Claude kann sich mit dem Werkzeug `erinnerung` Dinge über
+  dich merken („Merk dir …“) und wieder vergessen. Die Erinnerungen liegen in
+  Supabase (Tabelle `fragmal_gedaechtnis`, nur für die Funktion lesbar) und
+  gehen zu Beginn jedes neuen Gesprächs mit. Unter „Über mich &
+  Einstellungen“ stehen sie zum Ansehen und Löschen; dort lässt sich das
+  Gedächtnis auch ausschalten.
+- **Projekte:** Gespräche lassen sich in Projekte mit eigenen Anweisungen und
+  Dateien (Text, Fotos, PDFs) ordnen (`js/projekte.js`). Anweisungen und
+  Dateien bekommt jedes neue Gespräch im Projekt mit. Projekte liegen wie die
+  Gespräche auf dem Gerät.
+- **Artefakte:** Längere Texte, Briefe, Pläne, Code, kleine Webseiten oder
+  SVG-Bilder legt Claude mit dem Werkzeug `artefakt` an. Sie erscheinen als
+  Karte im Gespräch und öffnen sich in einer eigenen Ansicht (am Rechner
+  rechts, am Handy groß) mit Versionen, Kopieren und Herunterladen
+  (`js/artefakt.js`). Webseiten laufen in einem abgeschotteten Rahmen.
 
 ## Einrichten
 
@@ -198,10 +226,13 @@ liegt.
 
 ## Datenschutz
 
-- Gespräche und „Über mich“ liegen nur auf dem Gerät, im Speicher des
-  Browsers (IndexedDB), getrennt nach Konto.
+- Gespräche, Projekte und „Über mich“ liegen nur auf dem Gerät, im Speicher
+  des Browsers (IndexedDB), getrennt nach Konto.
+- Was Claude sich merkt (Gedächtnis), liegt in Supabase, damit es auf allen
+  Geräten gilt; jeder sieht und löscht nur seine eigenen Erinnerungen.
 - Für jede Antwort geht das Gespräch über die Funktion an Anthropic. Die
-  Funktion speichert keine Inhalte und schreibt keine ins Protokoll. Sie
+  Funktion speichert keine Gesprächsinhalte und schreibt keine ins
+  Protokoll. Sie
   merkt sich nur, was jede Antwort gekostet hat (Zeit, Nutzer-ID, Modell,
   Betrag).
 - Ein Gespräch, das auf dem Handy geführt wurde, ist auf dem Rechner nicht

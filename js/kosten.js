@@ -13,9 +13,12 @@
  * Opus schreibt die Antwort; Fable ist der Berater, den Opus bei schwierigen
  * Fragen fragen kann. Fables Anteil steht in usage.iterations als
  * „advisor_message“ und wird mit Fables Preisen gerechnet. Die Denkschritte
- * zählen zur Ausgabe. Springt ausnahmsweise ein anderes Modell ein, stimmt die
- * Zahl nicht ganz; sie bleibt eine Schätzung.
+ * zählen zur Ausgabe. Eine Websuche kostet 1 Cent (10 $ je 1 000 Suchen,
+ * usage.server_tool_use.web_search_requests). Springt ausnahmsweise ein
+ * anderes Modell ein, stimmt die Zahl nicht ganz; sie bleibt eine Schätzung.
  */
+
+export const PREIS_SUCHE = 0.01;
 
 export const PREISE = {
   opus: { eingabe: 4, cacheSchreiben: 5, cacheLesen: 0.2, ausgabe: 20 },
@@ -48,7 +51,8 @@ const preisFuer = (modell) => {
 export function kostenUSD(nutzung, modell = '') {
   if (!nutzung) return 0;
   if (Array.isArray(nutzung)) return nutzung.reduce((s, u) => s + kostenUSD(u, modell), 0);
-  let summe = teil(nutzung, preisFuer(modell));
+  let summe = teil(nutzung, preisFuer(modell))
+    + n(nutzung.server_tool_use?.web_search_requests) * PREIS_SUCHE;
   for (const it of nutzung.iterations || []) {
     if (it?.type === 'advisor_message') {
       summe += teil(it, preisFuer(it.model));

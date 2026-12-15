@@ -48,7 +48,7 @@ after(async () => {
 async function neueSeite({ begruessen = false, ...optionen } = {}) {
   const kontext = await browser.newContext({ viewport: { width: 1200, height: 820 }, ...optionen });
   if (!begruessen) {
-    await kontext.addInitScript(() => localStorage.setItem('fragmal.begruesst', '1'));
+    await kontext.addInitScript(() => { try { localStorage.setItem('fragmal.begruesst', '1'); } catch { /* abgeschotteter Rahmen eines Artefakts */ } });
   }
   const seite = await kontext.newPage();
   const fehler = [];
@@ -206,8 +206,8 @@ test('der ganze Weg mit einem freigeschalteten Konto', async () => {
 
   // Kopieren
   await kontext.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await seite.locator('.von-claude .werkzeuge button').last().click();
-  await seite.waitForSelector('.werkzeuge button:has-text("Kopiert")');
+  await seite.locator('.von-claude .werkzeuge [data-act=kopieren]').last().click();
+  await seite.waitForSelector('.werkzeuge button[aria-label="Kopiert"]');
   assert.match(await seite.evaluate(() => navigator.clipboard.readText()), /Du hast gefragt: weiter/);
 
   // Löschen
@@ -534,6 +534,249 @@ test('Modellwahl im Eingabefeld: gilt im offenen Gespräch ab der nächsten Frag
   await kontext.close();
 });
 
+test('Seitenleiste wie bei Claude: Gruppe „Heute“, Suche im Text, Umbenennen', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await frage(seite, 'Rezept für Linsensuppe');
+  await warteAufAntwort(seite);
+  await seite.click('.leiste .knopf-neu');
+  await frage(seite, 'Urlaub in Norwegen planen');
+  await warteAufAntwort(seite);
+  assert.equal(await seite.textContent('.liste-gruppe'), 'Heute');
+
+  // Die Suche findet auch Text in den Antworten („Du hast gefragt: …“)
+  await seite.fill('#suche', 'linsen');
+  await seite.waitForFunction(() => document.querySelectorAll('.eintrag').length === 1);
+  assert.match(await seite.textContent('.eintrag'), /Linsensuppe/);
+  await seite.fill('#suche', 'gibtsnicht');
+  await seite.waitForSelector('.liste-leer:has-text("Nichts gefunden")');
+  await seite.fill('#suche', '');
+  await seite.waitForFunction(() => document.querySelectorAll('.eintrag').length === 2);
+
+  // Umbenennen über den Stift, mit Enter
+  await seite.hover('.eintrag:has-text("Linsensuppe")');
+  await seite.click('.eintrag:has-text("Linsensuppe") [data-act=umbenennen]');
+  await seite.fill('#umbenennen', 'Suppe für Sonntag');
+  await seite.press('#umbenennen', 'Enter');
+  await seite.waitForSelector('.eintrag:has-text("Suppe für Sonntag")');
+  // Escape bricht ab
+  await seite.click('.eintrag:has-text("Norwegen") [data-act=umbenennen]');
+  await seite.fill('#umbenennen', 'verworfen');
+  await seite.press('#umbenennen', 'Escape');
+  await seite.waitForSelector('.eintrag:has-text("Norwegen")');
+  await seite.reload();
+  await seite.waitForSelector('.eintrag:has-text("Suppe für Sonntag")');
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Bearbeiten und neu erzeugen: neue Version, die alte bleibt hinter ‹ ›', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await frage(seite, 'Erste Fassung');
+  await warteAufAntwort(seite);
+  await frage(seite, 'Noch was');
+  await warteAufAntwort(seite);
+
+  // Die erste Frage bearbeiten: Der Rest danach fällt in dieser Version weg
+  await seite.hover('.von-mir >> nth=0');
+  await seite.click('.von-mir >> nth=0 >> [data-act=bearbeite]');
+  await seite.fill('#bearbeitet', 'Zweite Fassung');
+  gezaehlt = attrappe.anfragen.length;
+  await seite.click('[data-act=bearbeiten-senden]');
+  await warteAufAntwort(seite);
+  let k = attrappe.anfragen.at(-1).koerper;
+  assert.equal(k.messages.length, 1);
+  assert.equal(k.messages[0].content, 'Zweite Fassung');
+  assert.equal(await seite.locator('.von-mir').count(), 1);
+  assert.match(await seite.textContent('.von-mir .versionen'), /2 \/ 2/);
+
+  // Zurück zur ersten Version: Das ganze alte Gespräch ist wieder da
+  await seite.click('.von-mir [data-act=version][aria-label="Vorige Version"]');
+  await seite.waitForFunction(() => document.querySelectorAll('.von-mir').length === 2);
+  assert.match(await seite.textContent('.von-mir .blase'), /Erste Fassung/);
+  assert.match(await seite.textContent('.von-mir .versionen'), /1 \/ 2/);
+
+  // Die letzte Antwort neu erzeugen: gleiche Fragen, neue Antwort, zwei Versionen
+  gezaehlt = attrappe.anfragen.length;
+  await seite.locator('.von-claude [data-act=neu-erzeugen]').last().click();
+  await warteAufAntwort(seite);
+  k = attrappe.anfragen.at(-1).koerper;
+  assert.equal(k.messages.length, 3);
+  assert.equal(k.messages.at(-1).content, 'Noch was');
+  assert.match(await seite.locator('.von-claude .versionen').last().textContent(), /2 \/ 2/);
+
+  // Nach dem Neuladen ist alles noch da
+  await seite.reload();
+  await seite.waitForSelector('.eintrag');
+  await seite.click('.eintrag-knopf');
+  await seite.waitForSelector('.von-claude .versionen');
+  assert.match(await seite.locator('.von-claude .versionen').last().textContent(), /2 \/ 2/);
+  assert.match(await seite.textContent('.von-mir .versionen'), /1 \/ 2/);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Gedanken: Claudes Zusammenfassung zum Aufklappen, auch nach dem Neuladen', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await frage(seite, 'Zeig mir deine Gedanken');
+  await warteAufAntwort(seite);
+  assert.equal(attrappe.anfragen.at(-1).koerper.thinking.display, 'summarized');
+  await seite.waitForSelector('.von-claude details.gedanken');
+  assert.equal(await seite.locator('.von-claude details.gedanken[open]').count(), 0);
+  await seite.click('.von-claude details.gedanken summary');
+  await seite.waitForSelector('.gedanken-text strong:has-text("was gemeint ist")');
+  // Ohne Gedanken kein leerer Kasten
+  await frage(seite, 'Einfach so');
+  await warteAufAntwort(seite);
+  assert.equal(await seite.locator('.von-claude details.gedanken').count(), 1);
+  await seite.reload();
+  await seite.waitForSelector('.eintrag');
+  await seite.click('.eintrag-knopf');
+  await seite.waitForSelector('.von-claude details.gedanken');
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Websuche: Status beim Suchen, Quellen unter der Antwort, Schalter unter ＋', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await seite.waitForSelector('#chip-websuche:not([hidden])');
+  await frage(seite, 'Was ist aktuell los?');
+  await warteAufAntwort(seite);
+  const k = attrappe.anfragen.at(-1).koerper;
+  assert.ok(k.tools.some((t) => t.name === 'web_search'));
+  await seite.waitForSelector('.von-claude .quellen a.quelle[href="https://beispiel.de/nachrichten"]');
+  assert.equal(await seite.locator('.von-claude .quelle').count(), 1);
+  assert.match(await seite.textContent('.quelle'), /beispiel\.de/);
+  assert.equal(await seite.getAttribute('.quelle', 'rel'), 'noopener noreferrer');
+
+  // Ausschalten gilt im Gespräch ab der nächsten Frage
+  await seite.click('#knopf-plus');
+  await seite.click('#plusmenue [data-act=websuche-umschalten]');
+  await seite.waitForSelector('#plusmenue [data-act=websuche-umschalten][aria-checked=false]');
+  await seite.waitForSelector('#chip-websuche[hidden]', { state: 'attached' });
+  await seite.click('#verlauf');
+  await frage(seite, 'Und jetzt aktuell ohne Suche?');
+  await warteAufAntwort(seite);
+  assert.equal(attrappe.anfragen.at(-1).koerper.tools.some((t) => t.name === 'web_search'), false);
+  assert.equal(await seite.locator('.von-claude .quellen').count(), 1);
+  // Gilt auch für neue Gespräche, nach dem Neuladen
+  await seite.reload();
+  await seite.waitForSelector('#chip-websuche[hidden]', { state: 'attached' });
+  // Über ＋ geht es auch zu den Dateien
+  await seite.click('#knopf-plus');
+  const auswahl = seite.waitForEvent('filechooser');
+  await seite.click('#plusmenue [data-act=anhang]');
+  await auswahl;
+  assert.equal(await seite.locator('#plusmenue[hidden]').count(), 1);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Gedächtnis: „Merk dir“ speichert, neue Gespräche wissen es, in den Einstellungen vergessen', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await frage(seite, 'Merk dir, ich heiße Tobi');
+  for (let i = 0; i < 200 && attrappe.anfragen.length < gezaehlt + 2; i++) await seite.waitForTimeout(25);
+  await warteAufAntwort(seite);
+  // Eine Antwort, auch wenn es zwei Anfragen waren; der Hinweis „Gemerkt“ steht drin
+  await seite.waitForSelector('.gemerkt:has-text("ich heiße Tobi")');
+  assert.equal(await seite.locator('.von-mir').count(), 1);
+  assert.equal(await seite.locator('.von-claude:not(.zwischen) [data-act=neu-erzeugen]').count(), 1);
+
+  // Ein neues Gespräch bekommt die Erinnerung mit
+  await seite.click('.leiste .knopf-neu');
+  await frage(seite, 'Wie heiße ich?');
+  await warteAufAntwort(seite);
+  assert.deepEqual(attrappe.anfragen.at(-1).koerper.system[0].text.match(/<erinnerungen>\n(.*)\n<\/erinnerungen>/)[1], '- ich heiße Tobi');
+
+  // In den Einstellungen sehen und vergessen
+  await seite.click('.leiste-fuss [data-act=einstellungen]');
+  await seite.waitForSelector('#gedaechtnis-liste li:has-text("ich heiße Tobi")');
+  await seite.click('#gedaechtnis-liste [data-act=vergiss]');
+  await seite.waitForSelector('#gedaechtnis-liste:has-text("Noch nichts gemerkt")');
+  // Gedächtnis aus: keine Erinnerungen, kein Werkzeug
+  await seite.uncheck('#gedaechtnis-an');
+  await seite.click('#einstellungen button[value=zu]');
+  await seite.click('.leiste .knopf-neu');
+  await frage(seite, 'Noch eine Frage');
+  await warteAufAntwort(seite);
+  assert.equal(attrappe.anfragen.at(-1).koerper.tools.some((t) => t.name === 'erinnerung'), false);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Artefakte: Karte im Gespräch, Ansicht geht von selbst auf, Webseite abgeschottet, Kopieren', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await frage(seite, 'Schreib mir einen Brief');
+  for (let i = 0; i < 200 && attrappe.anfragen.length < gezaehlt + 2; i++) await seite.waitForTimeout(25);
+  await warteAufAntwort(seite);
+  await seite.waitForSelector('#artefakt:not([hidden]) .artefakt-dokument strong:has-text("bitte")');
+  assert.match(await seite.textContent('.artefakt-karte'), /Brief an die Hausverwaltung/);
+  await kontext.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await seite.click('#artefakt [data-act=artefakt-kopieren]');
+  assert.match(await seite.evaluate(() => navigator.clipboard.readText()), /^# Brief/);
+  await seite.click('#artefakt [data-act=artefakt-zu]');
+  assert.equal(await seite.locator('#artefakt[hidden]').count(), 1);
+  await seite.click('.artefakt-karte');
+  await seite.waitForSelector('#artefakt:not([hidden])');
+
+  // Eine kleine Webseite läuft im abgeschotteten Rahmen
+  await frage(seite, 'Und eine Webseite dazu');
+  for (let i = 0; i < 200 && attrappe.anfragen.length < gezaehlt + 2; i++) await seite.waitForTimeout(25);
+  await warteAufAntwort(seite);
+  const rahmen = await seite.waitForSelector('#artefakt iframe.artefakt-rahmen');
+  assert.equal(await rahmen.getAttribute('sandbox'), 'allow-scripts allow-forms allow-modals');
+  const innen = await rahmen.contentFrame();
+  await innen.click('#k');
+  await innen.waitForSelector('#k:has-text("1")');
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Projekte: anlegen, Anweisungen und Dateien, Gespräch im Projekt bekommt sie mit', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await seite.click('.leiste [data-act=projekte]');
+  await seite.waitForSelector('.projekte h2:has-text("Projekte")');
+  await seite.fill('#projekt-name', 'Wohnung');
+  await seite.press('#projekt-name', 'Enter');
+  await seite.waitForSelector('#projekt-titel');
+  await seite.fill('#projekt-anweisungen', 'Immer höflich, aber bestimmt.');
+  await seite.locator('#projekt-anweisungen').blur();
+  await seite.setInputFiles('#projekt-datei', [
+    { name: 'mietvertrag.pdf', mimeType: 'application/pdf', buffer: PDF },
+    { name: 'notizen.md', mimeType: 'text/markdown', buffer: Buffer.from('# Notizen\nHeizung kaputt seit Montag') },
+  ]);
+  await seite.waitForFunction(() => document.querySelectorAll('.projekt-dateien .anhang').length === 2);
+
+  await frage(seite, 'Was steht in meinen Notizen?');
+  await warteAufAntwort(seite);
+  const k = attrappe.anfragen.at(-1).koerper;
+  assert.match(k.system[0].text, /Projekt „Wohnung“/);
+  assert.match(k.system[0].text, /Immer höflich, aber bestimmt\./);
+  const erste = k.messages[0].content;
+  assert.deepEqual(erste.map((b) => b.type), ['document', 'document', 'text']);
+  assert.equal(erste[1].source.type, 'text');
+  assert.match(erste[1].source.data, /Heizung kaputt/);
+  // Im Gespräch sieht man die Projektdateien nicht als eigene Anhänge
+  assert.equal(await seite.locator('.von-mir .anhang').count(), 0);
+  assert.match(await seite.textContent('#titel'), /^Wohnung › /);
+
+  // Das Gespräch steht auf der Projektseite, auch nach dem Neuladen
+  await seite.reload();
+  await seite.waitForSelector('.eintrag');
+  await seite.click('.leiste [data-act=projekte]');
+  await seite.click('.projekt-karte:has-text("Wohnung")');
+  await seite.waitForSelector('.projekt-gespraech:has-text("Was steht in meinen Notizen")');
+  assert.equal(await seite.inputValue('#projekt-anweisungen'), 'Immer höflich, aber bestimmt.');
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
 test('Modell und Aufwand wählen: gilt für neue Gespräche, das laufende bleibt', async () => {
   const { seite, kontext, fehler } = await neueSeite();
   await melde(seite, 'ich@test.de', 'geheim-ich');
@@ -564,13 +807,13 @@ test('Modell und Aufwand wählen: gilt für neue Gespräche, das laufende bleibt
   const k = attrappe.anfragen.at(-1).koerper;
   assert.equal(k.model, 'claude-fable-5-2');
   assert.deepEqual(k.output_config, { effort: 'xhigh' });
-  assert.equal(k.tools, undefined);
+  assert.ok(!k.tools.some((t) => t.type === 'advisor_20260301'), 'Fable ohne Berater');
 
   assert.deepEqual(fehler, []);
   await kontext.close();
 });
 
-test('Neuigkeit: einmal nach dem Öffnen, „Jetzt einstellen“ führt zur Wahl, danach nicht wieder', async () => {
+test('Neuigkeit: einmal nach dem Öffnen, „Los geht’s“ schließt es, danach nicht wieder', async () => {
   const { seite, kontext, fehler } = await neueSeite();
   await melde(seite, 'ich@test.de', 'geheim-ich');
   // Wer gerade die Einführung hatte, bekommt das Fenster nicht
@@ -600,10 +843,11 @@ test('Neuigkeit: einmal nach dem Öffnen, „Jetzt einstellen“ führt zur Wahl
     };
   }));
   await seite.reload();
-  await seite.waitForSelector('#neuigkeit[open]:has-text("Modell und Aufwand selbst wählen")');
-  await seite.click('#neuigkeit [data-act=neuigkeit-einstellen]');
+  await seite.waitForSelector('#neuigkeit[open]:has-text("wie Claude aufgebaut")');
+  await seite.click('#neuigkeit button[value=ok]');
+  await seite.waitForSelector('#neuigkeit:not([open])', { state: 'attached' });
+  await seite.click('.leiste-fuss [data-act=einstellungen]');
   await seite.waitForSelector('#einstellungen[open] #wahl-modell');
-  assert.equal(await seite.locator('#neuigkeit[open]').count(), 0);
   const angebot = await seite.$$eval('#wahl-modell option', (o) => o.map((x) => x.value));
   assert.deepEqual(angebot, ['claude-opus-5-5', 'claude-opus-5-5-allein', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
   await seite.selectOption('#wahl-modell', 'claude-sonnet-5-5');
