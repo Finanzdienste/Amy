@@ -111,7 +111,7 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   const fable = attrappe.anfragen.at(-1).koerper;
   assert.equal(fable.model, 'claude-fable-5-2');
   assert.deepEqual(fable.output_config, { effort: 'max' });
-  assert.deepEqual(fable.tools.map((t) => t.type ?? t.name), ['web_search_20260318', 'web_fetch_20260318', 'erinnerung', 'artefakt']);
+  assert.deepEqual(fable.tools.map((t) => t.type ?? t.name), ['web_search_20260318', 'web_fetch_20260318', 'code_execution_20260521', 'erinnerung', 'artefakt']);
   assert.doesNotMatch(fable.system[0].text, /advisor/);
   assert.match(fable.system[0].text, /web_search/);
   assert.equal(fable.fallbacks, 'default');
@@ -126,7 +126,7 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   await ereignisse(await mit({ datum: 'x', modell: 'claude-opus-5-5-allein', aufwand: 'high' }));
   const allein = attrappe.anfragen.at(-1).koerper;
   assert.equal(allein.model, 'claude-opus-5-5');
-  assert.deepEqual(allein.tools.map((t) => t.name), ['web_search', 'web_fetch', 'erinnerung', 'artefakt']);
+  assert.deepEqual(allein.tools.map((t) => t.name), ['web_search', 'web_fetch', 'code_execution', 'erinnerung', 'artefakt']);
   assert.doesNotMatch(allein.system[0].text, /advisor/);
   await ereignisse(await mit({ datum: 'x', modell: 'claude-sonnet-5-5', aufwand: 'low' }));
   const sonnet = attrappe.anfragen.at(-1).koerper;
@@ -137,11 +137,11 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   const haiku = attrappe.anfragen.at(-1).koerper;
   assert.equal(haiku.model, 'claude-haiku-5-5');
   // Haiku kennt nur die einfachen Web-Werkzeuge
-  assert.deepEqual(haiku.tools.map((t) => t.type ?? t.name), ['web_search_20250305', 'web_fetch_20250910', 'erinnerung', 'artefakt']);
+  assert.deepEqual(haiku.tools.map((t) => t.type ?? t.name), ['web_search_20250305', 'web_fetch_20250910', 'code_execution_20260521', 'erinnerung', 'artefakt']);
   // Websuche aus: keine Werkzeuge, und der Systemtext sagt, dass es kein Internet gibt
   await ereignisse(await mit({ datum: 'x', modell: 'claude-fable-5-2', websuche: false, gedaechtnisAn: false }));
   const ohne = attrappe.anfragen.at(-1).koerper;
-  assert.deepEqual(ohne.tools.map((t) => t.name), ['artefakt']);
+  assert.deepEqual(ohne.tools.map((t) => t.name), ['code_execution', 'artefakt']);
   assert.doesNotMatch(ohne.system[0].text, /erinnerung/);
   assert.match(ohne.system[0].text, /keinen Zugang zum Internet/);
 
@@ -180,7 +180,10 @@ test('eine Frage: was an die API geht und was zurückkommt', async () => {
     type: 'advisor_20260301', name: 'advisor', model: 'claude-fable-5-2',
     caching: { type: 'ephemeral', ttl: '5m' },
   }, { type: 'web_search_20260318', name: 'web_search' }, { type: 'web_fetch_20260318', name: 'web_fetch' }]);
-  assert.deepEqual(k.tools.slice(3).map((t) => [t.name, t.strict]), [['erinnerung', true], ['artefakt', true]]);
+  assert.deepEqual(k.tools[3], { type: 'code_execution_20260521', name: 'code_execution' });
+  assert.deepEqual(k.tools.slice(4).map((t) => [t.name, t.strict]), [['erinnerung', true], ['artefakt', true]]);
+  assert.match(k.system[0].text, /code_execution/);
+  assert.equal(k.container, undefined);
   assert.equal(k.tool_choice, undefined);
   assert.match(k.system[0].text, /Werkzeug advisor/);
   assert.equal(k.model, 'claude-opus-5-5');
@@ -359,6 +362,58 @@ test('Ultracode: Claude verteilt auf Helfer, die gleichzeitig arbeiten, und beko
   assert.match(ergebnis.content, /## Äpfel prüfen\n\nAntwort \d+:[\s\S]*Teilauftrag Äpfel[\s\S]*## Birnen prüfen/);
   // Die Kosten der Helfer zählen mit: Hauptanfrage zweimal, dazu zwei Helfer
   assert.equal(fertig.nutzung.length, 4);
+});
+
+test('Code ausführen: Datei hochladen, Code läuft, erzeugte Datei kommt mit, Umgebung wird wiederverwendet', async () => {
+  // Hochladen: die Funktion reicht die Datei an die Files API weiter
+  const hoch = await post(funktion.url, {
+    token: `tok-${AMY}`,
+    koerper: { art: 'datei-hochladen', name: 'ausgaben.csv', medienTyp: 'text/csv', daten: Buffer.from('monat,euro\nJan,120\n').toString('base64') },
+  });
+  assert.equal(hoch.status, 200);
+  const { file_id: fileId } = await hoch.json();
+  assert.match(fileId, /^file_hoch\d+$/);
+  const datei = attrappe.hochgeladen.at(-1);
+  assert.equal(datei.name, 'ausgaben.csv');
+  assert.match(datei.inhalt, /monat,euro\r?\nJan,120/);
+  // Ohne Anmeldung kein Hochladen
+  assert.equal((await post(funktion.url, { koerper: { art: 'datei-hochladen', name: 'x.csv', daten: 'eA==' } })).status, 401);
+
+  // Fragen mit der Datei; Code ausführen ist ausgeschaltet, geht wegen der Datei aber trotzdem mit
+  const liste = await ereignisse(await post(funktion.url, {
+    token: `tok-${AMY}`,
+    koerper: {
+      kontext: { code: false, websuche: false },
+      container: 'container_alt1',
+      nachrichten: [{ role: 'user', content: [{ type: 'container_upload', file_id: fileId, name: 'ausgaben.csv' }, { type: 'text', text: 'Rechne die Summe aus' }] }],
+    },
+  }));
+  const k = attrappe.anfragen.at(-1).koerper;
+  assert.ok(k.tools.some((t) => t.type === 'code_execution_20260521'));
+  // Der Name geht nicht an die API
+  assert.deepEqual(k.messages[0].content[0], { type: 'container_upload', file_id: fileId });
+  assert.equal(k.container, 'container_alt1');
+  assert.ok(liste.some((e) => e.t === 'rechnet'));
+  const fertig = liste.at(-1);
+  assert.equal(fertig.t, 'fertig');
+  assert.equal(fertig.container, 'container_test1');
+  assert.ok(Date.parse(fertig.containerBis) > Date.now());
+  assert.equal(fertig.dateien.length, 1);
+  assert.equal(fertig.dateien[0].file_id, 'file_bild1');
+  assert.equal(fertig.dateien[0].name, 'diagramm.png');
+  assert.equal(fertig.dateien[0].medienTyp, 'image/png');
+  assert.equal(Buffer.from(fertig.dateien[0].daten, 'base64').subarray(1, 4).toString(), 'PNG');
+  assert.ok(fertig.inhalt.some((b) => b.type === 'bash_code_execution_tool_result'));
+
+  // Ohne Datei und ausgeschaltet: kein Code ausführen, keine Umgebung
+  await ereignisse(await post(funktion.url, {
+    token: `tok-${AMY}`,
+    koerper: { kontext: { code: false }, container: 'container_alt1', nachrichten: [{ role: 'user', content: 'Hallo' }] },
+  }));
+  const k2 = attrappe.anfragen.at(-1).koerper;
+  assert.equal(k2.tools.some((t) => t.name === 'code_execution'), false);
+  assert.equal(k2.container, undefined);
+  assert.doesNotMatch(k2.system[0].text, /code_execution/);
 });
 
 test('Abbruch durch die App bricht auch die Anfrage an die API ab', async () => {

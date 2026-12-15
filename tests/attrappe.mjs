@@ -81,6 +81,7 @@ function letzteFrage(nachrichten) {
 
 export async function starteAttrappe() {
   const anfragen = [];
+  const hochgeladen = [];
   const kosten = [];
   const gedaechtnis = []; // { id, nutzer, text, zeit }
   let gedaechtnisId = 0;
@@ -221,6 +222,24 @@ export async function starteAttrappe() {
       return;
     }
 
+    // Files API: Hochladen (multipart), Angaben und Inhalt erzeugter Dateien
+    if (url.pathname === '/v1/files' && req.method === 'POST') {
+      const name = roh.match(/filename="([^"]*)"/)?.[1] || 'unbenannt';
+      const id = `file_hoch${hochgeladen.length + 1}`;
+      hochgeladen.push({ id, name, inhalt: roh });
+      json(200, { id, type: 'file', filename: name, mime_type: 'text/csv', size_bytes: 20, created_at: '2026-12-15T00:00:00Z', downloadable: false });
+      return;
+    }
+    if (url.pathname === '/v1/files/file_bild1') {
+      json(200, { id: 'file_bild1', type: 'file', filename: 'diagramm.png', mime_type: 'image/png', size_bytes: 68, created_at: '2026-12-15T00:00:00Z', downloadable: true });
+      return;
+    }
+    if (url.pathname === '/v1/files/file_bild1/content') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'));
+      return;
+    }
+
     if (url.pathname === '/v1/messages') {
       const nr = ++zaehler;
       const koerper = JSON.parse(roh);
@@ -267,6 +286,8 @@ export async function starteAttrappe() {
                 : null;
       // „aktuell“: Claude sucht im Netz (nur, wenn die Websuche dabei ist)
       const sucht = /aktuell/i.test(frage) && !fortsetzung && (koerper.tools || []).some((t) => t.name === 'web_search');
+      // „rechne“: Claude führt Code aus und erzeugt ein Diagramm
+      const rechnet = /rechne/i.test(frage) && !fortsetzung && hat('code_execution');
 
       const stuecke = langsam ? Array.from({ length: 200 }, (_, i) => `Wort${i} `) : text.match(/.{1,12}/gs);
 
@@ -337,6 +358,17 @@ export async function starteAttrappe() {
         });
       }
       const QUELLE = { url: 'https://beispiel.de/nachrichten', title: 'Beispiel-Nachrichten' };
+      if (rechnet) {
+        sende('content_block_start', { index, content_block: { type: 'server_tool_use', id: `srvtoolu_c${nr}`, name: 'bash_code_execution', input: {} } });
+        sende('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: '{"command":"python3 -c \\"print(6*7)\\""}' } });
+        sende('content_block_stop', { index });
+        index++;
+        block({
+          type: 'bash_code_execution_tool_result', tool_use_id: `srvtoolu_c${nr}`,
+          content: { type: 'bash_code_execution_result', stdout: '42\n', stderr: '', return_code: 0,
+            content: [{ type: 'bash_code_execution_output', file_id: 'file_bild1' }] },
+        });
+      }
       if (sucht) {
         sende('content_block_start', { index, content_block: { type: 'server_tool_use', id: `srvtoolu_s${nr}`, name: 'web_search', input: {} } });
         sende('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: '{"query":"aktuelle Nachrichten"}' } });
@@ -367,7 +399,11 @@ export async function starteAttrappe() {
           { type: 'advisor_message', model: 'claude-fable-5-2', input_tokens: 3000, output_tokens: 800, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
         ];
       }
-      sende('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage });
+      sende('message_delta', {
+        delta: { stop_reason: 'end_turn', stop_sequence: null,
+          ...(hat('code_execution') ? { container: { id: 'container_test1', expires_at: new Date(Date.now() + 3_600_000).toISOString() } } : {}) },
+        usage,
+      });
       sende('message_stop', {});
       eintrag.fertig = true;
       res.end();
@@ -382,6 +418,7 @@ export async function starteAttrappe() {
   return {
     url: `http://127.0.0.1:${port}`,
     anfragen,
+    hochgeladen,
     kosten,
     gedaechtnis,
     modellAbfragen,
