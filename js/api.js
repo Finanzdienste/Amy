@@ -119,6 +119,23 @@ export async function verbrauchHolen({ token }) {
   }
 }
 
+/* Claudes Gedächtnis: { erinnerungen: [{ id, text, zeit }] }. Mit
+ * art 'gedaechtnis-vergessen' und id wird eine vergessen, ohne id alle. */
+export async function gedaechtnis({ token, art = 'gedaechtnis', id } = {}) {
+  const antwort = await fetch(KONFIG.funktionUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: KONFIG.publishableKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ art, ...(id === undefined ? {} : { id }) }),
+  });
+  const daten = await antwort.json().catch(() => ({}));
+  if (!antwort.ok) throw new Error(daten.fehler || `Fehler ${antwort.status}`);
+  return daten.erinnerungen || [];
+}
+
 /* Der sichtbare Text einer gespeicherten Antwort. Denkschritte und andere
  * Blöcke bleiben unsichtbar, gehen aber beim nächsten Mal unverändert mit. */
 export function textAus(inhalt) {

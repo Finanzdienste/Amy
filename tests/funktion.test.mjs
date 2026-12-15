@@ -111,7 +111,7 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   const fable = attrappe.anfragen.at(-1).koerper;
   assert.equal(fable.model, 'claude-fable-5-2');
   assert.deepEqual(fable.output_config, { effort: 'max' });
-  assert.deepEqual(fable.tools.map((t) => t.type), ['web_search_20260209', 'web_fetch_20260209']);
+  assert.deepEqual(fable.tools.map((t) => t.type ?? t.name), ['web_search_20260318', 'web_fetch_20260318', 'erinnerung', 'artefakt']);
   assert.doesNotMatch(fable.system[0].text, /advisor/);
   assert.match(fable.system[0].text, /web_search/);
   assert.equal(fable.fallbacks, 'default');
@@ -126,7 +126,7 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   await ereignisse(await mit({ datum: 'x', modell: 'claude-opus-5-5-allein', aufwand: 'high' }));
   const allein = attrappe.anfragen.at(-1).koerper;
   assert.equal(allein.model, 'claude-opus-5-5');
-  assert.deepEqual(allein.tools.map((t) => t.name), ['web_search', 'web_fetch']);
+  assert.deepEqual(allein.tools.map((t) => t.name), ['web_search', 'web_fetch', 'erinnerung', 'artefakt']);
   assert.doesNotMatch(allein.system[0].text, /advisor/);
   await ereignisse(await mit({ datum: 'x', modell: 'claude-sonnet-5-5', aufwand: 'low' }));
   const sonnet = attrappe.anfragen.at(-1).koerper;
@@ -137,11 +137,12 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   const haiku = attrappe.anfragen.at(-1).koerper;
   assert.equal(haiku.model, 'claude-haiku-5-5');
   // Haiku kennt nur die einfachen Web-Werkzeuge
-  assert.deepEqual(haiku.tools.map((t) => t.type), ['web_search_20250305', 'web_fetch_20250910']);
+  assert.deepEqual(haiku.tools.map((t) => t.type ?? t.name), ['web_search_20250305', 'web_fetch_20250910', 'erinnerung', 'artefakt']);
   // Websuche aus: keine Werkzeuge, und der Systemtext sagt, dass es kein Internet gibt
-  await ereignisse(await mit({ datum: 'x', modell: 'claude-fable-5-2', websuche: false }));
+  await ereignisse(await mit({ datum: 'x', modell: 'claude-fable-5-2', websuche: false, gedaechtnisAn: false }));
   const ohne = attrappe.anfragen.at(-1).koerper;
-  assert.equal(ohne.tools, undefined);
+  assert.deepEqual(ohne.tools.map((t) => t.name), ['artefakt']);
+  assert.doesNotMatch(ohne.system[0].text, /erinnerung/);
   assert.match(ohne.system[0].text, /keinen Zugang zum Internet/);
 
   // Ältere Gespräche ohne Wahl: genau wie bisher, derselbe Systemtext
@@ -175,10 +176,11 @@ test('eine Frage: was an die API geht und was zurückkommt', async () => {
   assert.match(betas, /thinking-binding-controls-2026-08-01/);
   assert.match(betas, /advisor-tool-2026-03-01/);
   const k = gesendet.koerper;
-  assert.deepEqual(k.tools, [{
+  assert.deepEqual(k.tools.slice(0, 3), [{
     type: 'advisor_20260301', name: 'advisor', model: 'claude-fable-5-2',
     caching: { type: 'ephemeral', ttl: '5m' },
-  }, { type: 'web_search_20260209', name: 'web_search' }, { type: 'web_fetch_20260209', name: 'web_fetch' }]);
+  }, { type: 'web_search_20260318', name: 'web_search' }, { type: 'web_fetch_20260318', name: 'web_fetch' }]);
+  assert.deepEqual(k.tools.slice(3).map((t) => [t.name, t.strict]), [['erinnerung', true], ['artefakt', true]]);
   assert.equal(k.tool_choice, undefined);
   assert.match(k.system[0].text, /Werkzeug advisor/);
   assert.equal(k.model, 'claude-opus-5-5');
@@ -282,6 +284,52 @@ test('Verbrauch: jede Antwort wird mit ihren Kosten gemerkt, ohne Inhalt, und in
   } finally {
     await ohne.schliessen();
   }
+});
+
+test('Gedächtnis: Claude merkt sich etwas (eigenes Werkzeug), die Funktion fragt weiter und gibt alle Nachrichten zurück', async () => {
+  const vorher = attrappe.anfragen.length;
+  const liste = await ereignisse(await post(funktion.url, { token: `tok-${AMY}`, koerper: frageAn('Merk dir, ich trinke lieber Tee als Kaffee') }));
+  const fertig = liste.at(-1);
+  assert.equal(fertig.t, 'fertig');
+  assert.ok(liste.some((e) => e.t === 'gemerkt' && e.text === 'ich trinke lieber Tee als Kaffee'));
+  assert.deepEqual(fertig.nachrichten.map((n) => n.role), ['assistant', 'user', 'assistant']);
+  assert.equal(fertig.nachrichten[0].content.find((b) => b.type === 'tool_use').name, 'erinnerung');
+  assert.deepEqual(fertig.nachrichten[1].content.map((b) => [b.type, b.content]), [['tool_result', 'Gemerkt.']]);
+  assert.deepEqual(fertig.inhalt, fertig.nachrichten[2].content);
+  // Zwei Anfragen an die API: die zweite mit dem Ergebnis des Werkzeugs
+  assert.equal(attrappe.anfragen.length, vorher + 2);
+  assert.equal(attrappe.anfragen.at(-1).koerper.messages.at(-1).content[0].type, 'tool_result');
+  // Beide Teile werden zusammen gezählt
+  assert.equal(fertig.nutzung.length, 2);
+
+  // Abrufen, einzeln vergessen
+  const r1 = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'gedaechtnis' } })).json();
+  const meine = r1.erinnerungen.find((e) => e.text === 'ich trinke lieber Tee als Kaffee');
+  assert.ok(meine);
+  const r2 = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'gedaechtnis-vergessen', id: meine.id } })).json();
+  assert.equal(r2.erinnerungen.some((e) => e.id === meine.id), false);
+  // Fremde Konten kommen nicht heran
+  assert.equal((await post(funktion.url, { token: `tok-${GAST}`, koerper: { art: 'gedaechtnis' } })).status, 403);
+
+  // Die Erinnerungen aus dem Kontext stehen im Systemtext eines neuen Gesprächs
+  await ereignisse(await post(funktion.url, { token: `tok-${AMY}`, koerper: { kontext: { gedaechtnis: ['Heißt Amy', 'Mag Tee'] }, nachrichten: [{ role: 'user', content: 'Hallo' }] } }));
+  assert.match(attrappe.anfragen.at(-1).koerper.system[0].text, /<erinnerungen>\n- Heißt Amy\n- Mag Tee\n<\/erinnerungen>/);
+});
+
+test('Artefakt und Projekt: Werkzeug artefakt wird bestätigt, Projektanweisungen im Systemtext', async () => {
+  const liste = await ereignisse(await post(funktion.url, {
+    token: `tok-${AMY}`,
+    koerper: { kontext: { projekt: { name: 'Wohnung', anweisungen: 'Immer höflich, aber bestimmt.' } }, nachrichten: [{ role: 'user', content: 'Schreib einen Brief' }] },
+  }));
+  assert.ok(liste.some((e) => e.t === 'artefakt'));
+  const fertig = liste.at(-1);
+  const aufruf = fertig.nachrichten[0].content.find((b) => b.type === 'tool_use');
+  assert.equal(aufruf.name, 'artefakt');
+  assert.equal(aufruf.input.art, 'dokument');
+  assert.equal(fertig.nachrichten[1].content[0].content, 'Das Artefakt wird angezeigt.');
+  const system = attrappe.anfragen.at(-1).koerper.system[0].text;
+  assert.match(system, /Projekt „Wohnung“/);
+  assert.match(system, /<projekt_anweisungen>\nImmer höflich, aber bestimmt\.\n<\/projekt_anweisungen>/);
 });
 
 test('Abbruch durch die App bricht auch die Anfrage an die API ab', async () => {

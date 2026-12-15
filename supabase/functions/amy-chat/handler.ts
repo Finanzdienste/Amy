@@ -64,22 +64,84 @@ export const WERKZEUGE = [{
  * Haiku kennt nur die einfachen Fassungen ohne Filtern per Code.
  */
 export const WEB_WERKZEUGE = [
-  { type: "web_search_20260209", name: "web_search" },
-  { type: "web_fetch_20260209", name: "web_fetch" },
+  { type: "web_search_20260318", name: "web_search" },
+  { type: "web_fetch_20260318", name: "web_fetch" },
 ];
 export const WEB_WERKZEUGE_EINFACH = [
   { type: "web_search_20250305", name: "web_search" },
   { type: "web_fetch_20250910", name: "web_fetch" },
 ];
 
+/*
+ * Eigene Werkzeuge, die die Funktion selbst ausführt (wie Claudes
+ * Erinnerungen und Artefakte):
+ *
+ *   erinnerung   merkt sich etwas Dauerhaftes über die Person (Tabelle
+ *                fragmal_gedaechtnis) oder vergisst es wieder. Neue
+ *                Gespräche bekommen die Erinnerungen im Systemtext mit.
+ *   artefakt     ein Dokument, Code, eine kleine Webseite oder Grafik, die
+ *                die App neben dem Gespräch zeigt. Die Funktion muss dafür
+ *                nichts tun; der Inhalt steht im Werkzeugaufruf.
+ */
+export const ERINNERUNG = {
+  name: "erinnerung",
+  description:
+    "Merkt sich etwas Dauerhaftes über die Person für künftige Gespräche " +
+    "(aktion merken) oder vergisst etwas (aktion vergessen, text wie gemerkt). " +
+    "Nutze es, wenn die Person dich bittet, dir etwas zu merken oder zu " +
+    "vergessen, oder wenn sie etwas erzählt, das in späteren Gesprächen " +
+    "wichtig bleibt (Name, Vorlieben, Lebensumstände, laufende Vorhaben). " +
+    "Nie für Passwörter, Kontonummern oder Gesundheitsdetails, die sie dir " +
+    "nicht ausdrücklich zum Merken gibt. Ein kurzer Satz pro Erinnerung.",
+  input_schema: {
+    type: "object",
+    properties: {
+      aktion: { type: "string", enum: ["merken", "vergessen"] },
+      text: { type: "string", description: "Die Erinnerung, ein kurzer Satz." },
+    },
+    required: ["aktion", "text"],
+    additionalProperties: false,
+  },
+  strict: true,
+};
+
+export const ARTEFAKT = {
+  name: "artefakt",
+  description:
+    "Zeigt einen eigenständigen Inhalt in einer eigenen Ansicht neben dem " +
+    "Gespräch, wie Claudes Artefakte: längere Texte, die man weiterverwendet " +
+    "(Briefe, Pläne, Rezepte, Listen), Code, eine kleine Webseite oder " +
+    "Grafik. Nicht für kurze Antworten. Ändert die Person ein Artefakt, " +
+    "schick es mit demselben titel vollständig neu. Im Gespräch selbst nur " +
+    "kurz sagen, was es ist.",
+  input_schema: {
+    type: "object",
+    properties: {
+      titel: { type: "string" },
+      art: { type: "string", enum: ["dokument", "code", "html", "svg"] },
+      sprache: { type: "string", description: "Bei code: die Programmiersprache, sonst leer." },
+      inhalt: { type: "string", description: "Markdown bei dokument, sonst der Quelltext." },
+    },
+    required: ["titel", "art", "sprache", "inhalt"],
+    additionalProperties: false,
+  },
+  strict: true,
+  eager_input_streaming: true,
+};
+
 /* Die Werkzeuge einer Anfrage – in fester Reihenfolge, damit sie im ganzen
  * Gespräch gleich bleiben, solange niemand etwas umstellt. */
-export function werkzeugeFuer(wahl: { modell: string; berater: boolean; websuche: boolean }) {
+export function werkzeugeFuer(wahl: { modell: string; berater: boolean; websuche: boolean; gedaechtnis?: boolean }) {
   const liste: unknown[] = [];
   if (wahl.berater) liste.push(...WERKZEUGE);
   if (wahl.websuche) liste.push(...(/haiku/.test(wahl.modell) ? WEB_WERKZEUGE_EINFACH : WEB_WERKZEUGE));
+  if (wahl.gedaechtnis) liste.push(ERINNERUNG);
+  liste.push(ARTEFAKT);
   return liste;
 }
+
+/* Wie oft Claude in einer Antwort höchstens eigene Werkzeuge aufruft. */
+const MAX_WERKZEUGRUNDEN = 8;
 
 /* Wie oft eine pausierte Antwort (pause_turn) höchstens fortgesetzt wird. */
 const MAX_FORTSETZUNGEN = 5;
@@ -107,6 +169,23 @@ export type Umgebung = {
   erlaubteUrspruenge: string[];
 };
 
+export type ProjektDatei = { art?: string; name?: string; medienTyp?: string; daten?: string };
+
+/* Die Dateien eines Projekts als Blöcke vor der ersten Frage – wie Claudes
+ * Projektwissen. Sie stehen ganz vorne und bleiben im Gespräch gleich, damit
+ * der Zwischenspeicher greift. */
+export function projektBloecke(dateien: ProjektDatei[] = []): unknown[] {
+  return dateien.flatMap((d) => {
+    const daten = String(d?.daten ?? "");
+    const name = String(d?.name ?? "Datei").slice(0, 200);
+    if (!daten) return [];
+    if (d.art === "pdf") return [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: daten }, title: name }];
+    if (d.art === "bild") return [{ type: "image", source: { type: "base64", media_type: d.medienTyp || "image/jpeg", data: daten } }];
+    if (d.art === "text") return [{ type: "document", source: { type: "text", media_type: "text/plain", data: daten }, title: name }];
+    return [];
+  });
+}
+
 export type Kontext = {
   ueberMich?: string;
   datum?: string;
@@ -115,6 +194,12 @@ export type Kontext = {
   aufwand?: string;
   /** Websuche an (Vorgabe) oder aus; im Eingabefeld unter ＋ umstellbar. */
   websuche?: boolean;
+  /** Gedächtnis an (Vorgabe) oder aus. */
+  gedaechtnisAn?: boolean;
+  /** Die Erinnerungen beim Anlegen des Gesprächs (festgehalten wie „Über mich“). */
+  gedaechtnis?: string[];
+  /** Das Projekt, zu dem das Gespräch gehört: Name, Anweisungen, Dateien. */
+  projekt?: { name?: string; anweisungen?: string; dateien?: ProjektDatei[] };
 };
 
 /*
@@ -141,7 +226,11 @@ export const AUFWAENDE = ["low", "medium", "high", "xhigh", "max"];
 export function einstellungenAus(kontext: Kontext) {
   const wahl = MODELLE[kontext.modell ?? ""] ?? MODELLE[MODELL];
   const aufwand = AUFWAENDE.includes(kontext.aufwand ?? "") ? kontext.aufwand! : "medium";
-  return { modell: wahl.modell, aufwand, berater: wahl.berater, websuche: kontext.websuche !== false };
+  return {
+    modell: wahl.modell, aufwand, berater: wahl.berater,
+    websuche: kontext.websuche !== false,
+    gedaechtnis: kontext.gedaechtnisAn !== false,
+  };
 }
 
 /*
@@ -154,7 +243,7 @@ export function einstellungenAus(kontext: Kontext) {
  * Wer diesen Text ändert, ändert ihn auch für laufende Gespräche. Das geht,
  * kostet aber beim nächsten Mal in jedem dieser Gespräche den Zwischenspeicher.
  */
-export function systemText(kontext: Kontext, { berater = true, websuche = false } = {}): string {
+export function systemText(kontext: Kontext, { berater = true, websuche = false, gedaechtnis = false } = {}): string {
   const teile = [
     "Du sprichst mit jemandem über eine kleine private Chat-App. " +
       "Antworte in der Sprache, in der man dir schreibt, und so lang, " +
@@ -178,6 +267,31 @@ export function systemText(kontext: Kontext, { berater = true, websuche = false 
         "besser macht: knifflige Abwägungen und Entscheidungen, Rechnungen, " +
         "Pläne mit vielen Teilen, Fakten, bei denen du dir unsicher bist. " +
         "Für Plaudereien und einfache Fragen brauchst du ihn nicht.",
+    );
+  }
+  if (gedaechtnis) {
+    const erinnerungen = (kontext.gedaechtnis ?? []).map((e) => String(e).trim()).filter(Boolean);
+    teile.push(
+      "Mit dem Werkzeug erinnerung merkst du dir Dauerhaftes über die Person " +
+        "für spätere Gespräche. " +
+        (erinnerungen.length
+          ? "Das weißt du schon aus früheren Gesprächen:\n<erinnerungen>\n" +
+            erinnerungen.map((e) => `- ${e}`).join("\n") + "\n</erinnerungen>"
+          : "Bisher hast du dir nichts gemerkt."),
+    );
+  }
+  teile.push(
+    "Mit dem Werkzeug artefakt zeigst du längere Inhalte, die man " +
+      "weiterverwendet (Briefe, Pläne, Code, kleine Webseiten), in einer " +
+      "eigenen Ansicht neben dem Gespräch.",
+  );
+  const projekt = kontext.projekt;
+  if (projekt?.name || projekt?.anweisungen) {
+    teile.push(
+      `Das Gespräch gehört zum Projekt „${String(projekt.name ?? "").trim()}“.` +
+        (String(projekt.anweisungen ?? "").trim()
+          ? `\nAnweisungen für dieses Projekt:\n<projekt_anweisungen>\n${String(projekt.anweisungen).trim()}\n</projekt_anweisungen>`
+          : ""),
     );
   }
   if (kontext.datum) {
@@ -228,6 +342,62 @@ async function kostenMerken(env: Umgebung, nutzer: string, modell: string, usd: 
   } catch (fehler) {
     console.error(fehler);
   }
+}
+
+/* ---------- Gedächtnis (Tabelle fragmal_gedaechtnis) ---------- */
+
+type Erinnerung = { id: number; text: string; zeit: string };
+
+async function erinnerungenVon(env: Umgebung, nutzer: string): Promise<Erinnerung[]> {
+  if (!env.secretKey) return [];
+  const antwort = await fetch(
+    `${env.supabaseUrl}/rest/v1/fragmal_gedaechtnis?nutzer=eq.${encodeURIComponent(nutzer)}&select=id,text,zeit&order=zeit.asc`,
+    { headers: datenbankKoepfe(env) },
+  );
+  if (!antwort.ok) throw new Error(`Gedächtnis lesen: HTTP ${antwort.status}`);
+  return await antwort.json();
+}
+
+async function erinnerungMerken(env: Umgebung, nutzer: string, text: string) {
+  const antwort = await fetch(`${env.supabaseUrl}/rest/v1/fragmal_gedaechtnis`, {
+    method: "POST",
+    headers: { ...datenbankKoepfe(env), Prefer: "return=minimal" },
+    body: JSON.stringify({ nutzer, text }),
+  });
+  if (!antwort.ok) throw new Error(`Gedächtnis schreiben: HTTP ${antwort.status}`);
+}
+
+async function erinnerungLoeschen(env: Umgebung, nutzer: string, bedingung: string): Promise<number> {
+  const antwort = await fetch(
+    `${env.supabaseUrl}/rest/v1/fragmal_gedaechtnis?nutzer=eq.${encodeURIComponent(nutzer)}&${bedingung}`,
+    { method: "DELETE", headers: { ...datenbankKoepfe(env), Prefer: "return=representation" } },
+  );
+  if (!antwort.ok) throw new Error(`Gedächtnis löschen: HTTP ${antwort.status}`);
+  return (await antwort.json()).length;
+}
+
+/* Ein eigenes Werkzeug ausführen; gibt den Inhalt des tool_result zurück. */
+async function werkzeugAusfuehren(
+  env: Umgebung,
+  nutzer: string,
+  aufruf: { name: string; input: Record<string, unknown> },
+  sende: (e: unknown) => void,
+): Promise<{ content: string; is_error?: boolean }> {
+  if (aufruf.name === "artefakt") return { content: "Das Artefakt wird angezeigt." };
+  if (aufruf.name === "erinnerung") {
+    const text = String(aufruf.input?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 1000);
+    if (!text) return { content: "Leere Erinnerung.", is_error: true };
+    if (aufruf.input?.aktion === "vergessen") {
+      const weg = await erinnerungLoeschen(env, nutzer, `text=eq.${encodeURIComponent(text)}`);
+      if (!weg) return { content: "Dazu gibt es keine Erinnerung mit genau diesem Text.", is_error: true };
+      sende({ t: "vergessen", text });
+      return { content: "Vergessen." };
+    }
+    await erinnerungMerken(env, nutzer, text);
+    sende({ t: "gemerkt", text });
+    return { content: "Gemerkt." };
+  }
+  return { content: `Unbekanntes Werkzeug ${aufruf.name}.`, is_error: true };
 }
 
 async function verbrauch(env: Umgebung): Promise<unknown> {
@@ -365,6 +535,20 @@ export function erstelleHandler(env: Umgebung) {
       return json(400, { fehler: "Die Anfrage ist kein gültiges JSON." }, cors);
     }
 
+    if (eingabe.art === "gedaechtnis" || eingabe.art === "gedaechtnis-vergessen") {
+      try {
+        const id = Number((eingabe as { id?: unknown }).id);
+        if (eingabe.art === "gedaechtnis-vergessen") {
+          if (Number.isInteger(id)) await erinnerungLoeschen(env, nutzer.id, `id=eq.${id}`);
+          else await erinnerungLoeschen(env, nutzer.id, "id=gt.0");
+        }
+        return json(200, { erinnerungen: await erinnerungenVon(env, nutzer.id) }, cors);
+      } catch (fehler) {
+        console.error(fehler);
+        return json(502, { fehler: "Das Gedächtnis ist gerade nicht erreichbar." }, cors);
+      }
+    }
+
     if (eingabe.art === "verbrauch") {
       try {
         return json(200, await verbrauch(env), cors);
@@ -383,6 +567,16 @@ export function erstelleHandler(env: Umgebung) {
     const nachrichten = pruefeNachrichten(eingabe.nachrichten);
     if (typeof nachrichten === "string") {
       return json(400, { fehler: nachrichten }, cors);
+    }
+
+    // Projektdateien vor die erste Frage
+    const vorne = projektBloecke(eingabe.kontext?.projekt?.dateien);
+    if (vorne.length) {
+      const erste = nachrichten[0].content;
+      nachrichten.splice(0, 1, {
+        role: "user",
+        content: [...vorne, ...(typeof erste === "string" ? [{ type: "text", text: erste }] : erste as unknown[])],
+      });
     }
 
     const wahl = einstellungenAus(eingabe.kontext ?? {});
@@ -443,13 +637,21 @@ export function erstelleHandler(env: Umgebung) {
           // und die API macht dort weiter. Die Teile werden am Ende zu einer
           // Antwort zusammengesetzt; aufeinanderfolgende Antworten fasst die
           // API ohnehin zu einer zusammen.
-          const inhalt: unknown[] = [];
+          // Eigene Werkzeuge (erinnerung, artefakt) führt die Funktion aus und
+          // fragt dann weiter; ihre Aufrufe und Ergebnisse gehören als eigene
+          // Nachrichten ins Gespräch und gehen in „fertig“ mit zurück.
+          const neue: { role: string; content: unknown[] }[] = [];
+          let inhalt: unknown[] = [];
           const nutzungen: unknown[] = [];
           let nachricht;
-          for (let runde = 0; ; runde++) {
-            const verlauf = inhalt.length
-              ? [...nachrichten, { role: "assistant", content: inhalt }]
-              : nachrichten;
+          let pausen = 0;
+          let werkzeugrunden = 0;
+          for (;;) {
+            const verlauf = [
+              ...nachrichten,
+              ...neue,
+              ...(inhalt.length ? [{ role: "assistant", content: inhalt }] : []),
+            ];
             stream = anfrage(verlauf);
             if (abgebrochen) stream.abort();
             for await (const ereignis of stream) {
@@ -461,6 +663,7 @@ export function erstelleHandler(env: Umgebung) {
                 }
                 if (block.type === "server_tool_use" && block.name === "web_search") sende({ t: "sucht" });
                 if (block.type === "server_tool_use" && block.name === "web_fetch") sende({ t: "liest" });
+                if (block.type === "tool_use" && block.name === "artefakt") sende({ t: "artefakt" });
               } else if (ereignis.type === "content_block_delta") {
                 if (ereignis.delta.type === "text_delta") {
                   sende({ t: "text", d: ereignis.delta.text });
@@ -475,12 +678,36 @@ export function erstelleHandler(env: Umgebung) {
             nachricht = await stream.finalMessage();
             inhalt.push(...nachricht.content);
             nutzungen.push(nachricht.usage);
-            if (nachricht.stop_reason !== "pause_turn" || runde >= MAX_FORTSETZUNGEN) break;
+            if (nachricht.stop_reason === "pause_turn" && pausen < MAX_FORTSETZUNGEN) {
+              pausen++;
+              continue;
+            }
+            if (nachricht.stop_reason === "tool_use") {
+              const aufrufe = (inhalt as { type: string; id: string; name: string; input: Record<string, unknown> }[])
+                .filter((b) => b.type === "tool_use");
+              const ergebnisse = [];
+              for (const a of aufrufe) {
+                let ergebnis: { content: string; is_error?: boolean };
+                try {
+                  ergebnis = await werkzeugAusfuehren(env, nutzer.id, a, sende);
+                } catch (fehler) {
+                  console.error(fehler);
+                  ergebnis = { content: "Das ging gerade nicht.", is_error: true };
+                }
+                ergebnisse.push({ type: "tool_result", tool_use_id: a.id, ...ergebnis });
+              }
+              neue.push({ role: "assistant", content: inhalt }, { role: "user", content: ergebnisse });
+              inhalt = [];
+              if (++werkzeugrunden <= MAX_WERKZEUGRUNDEN) continue;
+            }
+            break;
           }
+          if (inhalt.length) neue.push({ role: "assistant", content: inhalt });
           const nutzung = nutzungen.length === 1 ? nutzungen[0] : nutzungen;
           sende({
             t: "fertig",
-            inhalt,
+            inhalt: neue.at(-1)?.role === "assistant" ? neue.at(-1)!.content : [],
+            nachrichten: neue,
             stop: nachricht.stop_reason,
             modell: nachricht.model,
             nutzung,

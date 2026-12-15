@@ -1654,3 +1654,294 @@ svg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ---------- Artefakte ---------- */
+
+.artefakt-karte {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: min(100%, 26rem);
+  margin: 0.4rem 0 0.6rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--linie-stark);
+  border-radius: 0.9rem;
+  background: var(--feld);
+  color: var(--text);
+  text-align: left;
+}
+
+.artefakt-karte:hover {
+  background: var(--hover);
+}
+
+.artefakt-zeichen {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 0.6rem;
+  background: var(--aktiv);
+  color: var(--akzent);
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.artefakt-karte-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.artefakt-karte-text strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.artefakt-karte-text span {
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+.artefakt-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--grund);
+  min-width: 0;
+}
+
+.artefakt-panel[hidden] {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .artefakt-panel {
+    flex: 0 0 min(48%, 46rem);
+    border-left: 1px solid var(--linie);
+  }
+}
+
+@media (max-width: 899px) {
+  .artefakt-panel {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+.artefakt-kopf {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.5rem 0.6rem 0.5rem 1rem;
+  border-bottom: 1px solid var(--linie);
+}
+
+.artefakt-titel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.artefakt-titel strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.artefakt-titel span {
+  font-size: 0.78rem;
+  color: var(--text-leise);
+}
+
+.artefakt-inhalt {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.artefakt-dokument {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 1.2rem 1.4rem 2rem;
+}
+
+.artefakt-code {
+  margin: 0;
+  padding: 1rem 1.2rem;
+  min-height: 100%;
+  background: var(--code-grund);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.artefakt-rahmen {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+.nachricht.zwischen {
+  margin-bottom: 0.4rem;
+}
+
+/* ---------- Gedächtnis in den Einstellungen ---------- */
+
+.schalter-zeile {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.4rem 0 0.6rem;
+}
+
+.erinnerungen {
+  list-style: none;
+  margin: 0 0 0.6rem;
+  padding: 0;
+}
+
+.erinnerungen li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--linie);
+  font-size: 0.92rem;
+}
+
+.erinnerungen li span {
+  flex: 1;
+}
+
+.gemerkt::before {
+  content: '◆ ';
+  color: var(--akzent);
+}
+
+/* ---------- Projekte ---------- */
+
+.leiste-link {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  margin-top: 0.45rem;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 0.65rem;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.95rem;
+  text-align: left;
+}
+
+.leiste-link:hover {
+  background: var(--hover);
+}
+
+.leiste-link svg {
+  width: 1.1rem;
+  height: 1.1rem;
+  color: var(--text-leise);
+}
+
+.projekte {
+  padding: 1.2rem 0 2rem;
+}
+
+.projekte h2 {
+  margin: 0 0 0.8rem;
+}
+
+.projekt-neu {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+
+.projekt-neu input,
+.projekt-titel,
+#projekt-anweisungen {
+  flex: 1;
+  min-width: 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--linie-stark);
+  border-radius: 0.75rem;
+  background: var(--feld);
+  color: var(--text);
+  font-size: 16px;
+}
+
+#projekt-anweisungen {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.projekt-titel {
+  display: block;
+  width: 100%;
+  margin: 0.6rem 0 0.2rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.projekt-liste {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+
+.projekt-karte {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--linie-stark);
+  border-radius: 0.9rem;
+  background: var(--feld);
+  color: var(--text);
+  text-align: left;
+}
+
+.projekt-karte:hover {
+  background: var(--hover);
+}
+
+.projekt-karte span,
+.projekt-karte em {
+  font-size: 0.82rem;
+  color: var(--text-leise);
+}
+
+.projekt-dateien {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.projekt-gespraeche {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-bottom: 1.2rem;
+}
+
+.projekt-gespraech {
+  border: 1px solid var(--linie);
+  border-radius: 0.65rem;
+}
+
+.gefahr {
+  color: var(--fehler);
+}
