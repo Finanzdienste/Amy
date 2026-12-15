@@ -9,7 +9,7 @@
  * VERSION hochzählen, wenn Dateien dazukommen oder wegfallen.
  */
 
-const VERSION = 'v10';
+const VERSION = 'v11';
 const CACHE = `fragmal-${VERSION}`;
 
 const SHELL = [
@@ -25,6 +25,7 @@ const SHELL = [
   './js/kosten.js',
   './js/markdown.js',
   './js/store.js',
+  './js/verlauf.js',
   './manifest.webmanifest',
   './icon.svg',
   './icon-192.png',

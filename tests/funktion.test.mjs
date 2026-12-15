@@ -111,8 +111,9 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   const fable = attrappe.anfragen.at(-1).koerper;
   assert.equal(fable.model, 'claude-fable-5-2');
   assert.deepEqual(fable.output_config, { effort: 'max' });
-  assert.equal(fable.tools, undefined);
+  assert.deepEqual(fable.tools.map((t) => t.type), ['web_search_20260209', 'web_fetch_20260209']);
   assert.doesNotMatch(fable.system[0].text, /advisor/);
+  assert.match(fable.system[0].text, /web_search/);
   assert.equal(fable.fallbacks, 'default');
 
   await ereignisse(await mit({ datum: 'x', modell: 'claude-gibt-es-nicht', aufwand: 'riesig' }));
@@ -125,7 +126,7 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   await ereignisse(await mit({ datum: 'x', modell: 'claude-opus-5-5-allein', aufwand: 'high' }));
   const allein = attrappe.anfragen.at(-1).koerper;
   assert.equal(allein.model, 'claude-opus-5-5');
-  assert.equal(allein.tools, undefined);
+  assert.deepEqual(allein.tools.map((t) => t.name), ['web_search', 'web_fetch']);
   assert.doesNotMatch(allein.system[0].text, /advisor/);
   await ereignisse(await mit({ datum: 'x', modell: 'claude-sonnet-5-5', aufwand: 'low' }));
   const sonnet = attrappe.anfragen.at(-1).koerper;
@@ -135,7 +136,13 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   await ereignisse(await mit({ datum: 'x', modell: 'claude-haiku-5-5' }));
   const haiku = attrappe.anfragen.at(-1).koerper;
   assert.equal(haiku.model, 'claude-haiku-5-5');
-  assert.equal(haiku.tools, undefined);
+  // Haiku kennt nur die einfachen Web-Werkzeuge
+  assert.deepEqual(haiku.tools.map((t) => t.type), ['web_search_20250305', 'web_fetch_20250910']);
+  // Websuche aus: keine Werkzeuge, und der Systemtext sagt, dass es kein Internet gibt
+  await ereignisse(await mit({ datum: 'x', modell: 'claude-fable-5-2', websuche: false }));
+  const ohne = attrappe.anfragen.at(-1).koerper;
+  assert.equal(ohne.tools, undefined);
+  assert.match(ohne.system[0].text, /keinen Zugang zum Internet/);
 
   // Ältere Gespräche ohne Wahl: genau wie bisher, derselbe Systemtext
   await ereignisse(await mit({ datum: 'x' }));
@@ -171,13 +178,13 @@ test('eine Frage: was an die API geht und was zurückkommt', async () => {
   assert.deepEqual(k.tools, [{
     type: 'advisor_20260301', name: 'advisor', model: 'claude-fable-5-2',
     caching: { type: 'ephemeral', ttl: '5m' },
-  }]);
+  }, { type: 'web_search_20260209', name: 'web_search' }, { type: 'web_fetch_20260209', name: 'web_fetch' }]);
   assert.equal(k.tool_choice, undefined);
   assert.match(k.system[0].text, /Werkzeug advisor/);
   assert.equal(k.model, 'claude-opus-5-5');
   assert.equal(k.stream, true);
   assert.equal(k.max_tokens, 64000);
-  assert.deepEqual(k.thinking, { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } });
+  assert.deepEqual(k.thinking, { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } });
   assert.deepEqual(k.output_config, { effort: 'medium' });
   assert.equal(k.fallbacks, 'default');
   assert.deepEqual(k.cache_control, { type: 'ephemeral' });

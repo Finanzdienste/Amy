@@ -13,12 +13,13 @@ import { Abbruch, frage, textAus, verbrauchHolen } from './api.js';
 import { markdownZuHtml, maskiere } from './markdown.js';
 import { alsDollar, kostenUSD } from './kosten.js';
 import { AnhangFehler, GRENZEN, anhaengeAus, anhangLesen, datenUrl, inhaltMit } from './anhaenge.js';
+import { neueVariante, variantenAn, wechsleVariante } from './verlauf.js';
 import * as speicher from './store.js';
 import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '10';
+export const FASSUNG = '11';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -103,6 +104,9 @@ const zustand = {
   hinweis: null, // { id, text, nochmal }
   ueberMich: '',
   anhaenge: [], // Fotos und PDFs für die nächste Nachricht (anhaenge.js)
+  suche: '', // Suchtext in der Seitenleiste
+  umbenennen: null, // Gespräch-ID, deren Titel gerade bearbeitet wird
+  bearbeite: null, // Index der Frage, die gerade bearbeitet wird
 };
 
 const $ = (sel) => app.querySelector(sel);
@@ -115,16 +119,6 @@ function heute() {
   return new Date().toLocaleDateString('de-DE', {
     weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
   });
-}
-
-function kurzesDatum(ms) {
-  const d = new Date(ms);
-  const jetzt = new Date();
-  const tage = Math.round((new Date(jetzt.toDateString()) - new Date(d.toDateString())) / 86_400_000);
-  if (tage === 0) return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-  if (tage === 1) return 'gestern';
-  if (tage < 7) return d.toLocaleDateString('de-DE', { weekday: 'long' });
-  return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' });
 }
 
 function titelAus(text, anhaenge = []) {
@@ -224,6 +218,11 @@ async function zeigeApp() {
           <button type="button" class="knopf-neu" data-act="neu">
             <span aria-hidden="true">＋</span> Neues Gespräch
           </button>
+          <label class="suche">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+            <input type="search" id="suche" placeholder="Gespräche durchsuchen" aria-label="Gespräche durchsuchen"
+              autocomplete="off" enterkeyhint="search">
+          </label>
         </div>
         <nav class="liste" id="liste"></nav>
         <div class="leiste-fuss">
@@ -237,7 +236,7 @@ async function zeigeApp() {
           <button type="button" class="knopf-symbol nur-schmal" data-act="leiste" aria-label="Gespräche zeigen">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
           </button>
-          <h1 class="titel" id="titel">Neues Gespräch</h1>
+          <h1 class="titel" id="titel" data-act="titel-umbenennen" title="Umbenennen">Neues Gespräch</h1>
           <button type="button" class="knopf-symbol" data-act="neu" aria-label="Neues Gespräch">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
@@ -249,12 +248,19 @@ async function zeigeApp() {
             <textarea id="frage" rows="1" placeholder="Schreib etwas …" aria-label="Nachricht"
               enterkeyhint="${grob ? 'enter' : 'send'}"></textarea>
             <div class="eingabe-leiste">
-              <button type="button" class="knopf-rund" data-act="anhang" aria-label="Foto oder PDF anhängen">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-              </button>
+              <div class="wahl-halter plus-halter">
+                <button type="button" class="knopf-rund" data-act="plusmenue" id="knopf-plus" aria-label="Dateien und Werkzeuge"
+                  aria-haspopup="true" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                </button>
+                <div class="menue menue-links" id="plusmenue" role="menu" hidden></div>
+              </div>
+              <span class="werkzeug-chip" id="chip-websuche" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg>
+                Websuche</span>
               <input type="file" id="datei" accept="image/*,application/pdf" multiple hidden>
               <span class="lueckenfueller"></span>
-              <div class="wahl-halter">
+              <div class="wahl-halter modell-halter">
                 <button type="button" class="knopf-modell" id="knopf-modell" data-act="modellmenue"
                   aria-haspopup="true" aria-expanded="false"></button>
                 <div class="menue" id="modellmenue" role="menu" hidden></div>
@@ -272,14 +278,16 @@ async function zeigeApp() {
     <dialog id="neuigkeit" class="dialog"></dialog>`;
 
   const id = nutzerId();
-  const [gespraeche, ueberMich, eingefuehrt, modell, aufwand, neuigkeit] = await Promise.all([
+  const [gespraeche, ueberMich, eingefuehrt, modell, aufwand, neuigkeit, websuche] = await Promise.all([
     speicher.gespraecheVon(id),
     speicher.holeEinstellung(id, 'ueberMich'),
     speicher.holeEinstellung(id, 'eingefuehrt'),
     speicher.holeEinstellung(id, 'modell'),
     speicher.holeEinstellung(id, 'aufwand'),
     speicher.holeEinstellung(id, 'neuigkeit'),
+    speicher.holeEinstellung(id, 'websuche'),
   ]);
+  zustand.websuche = websuche !== false;
   zustand.gespraeche = gespraeche;
   zustand.ueberMich = ueberMich || '';
   zustand.modell = MODELLE[modell] ? modell : VORGABE.modell;
@@ -385,6 +393,44 @@ function passeHoeheAn(feld) {
 
 /* ---------- Liste ---------- */
 
+/* Ein Gespräch passt zur Suche, wenn Titel oder ein Text darin sie enthält. */
+function passtZurSuche(g, suche) {
+  if (!suche) return true;
+  const s = suche.toLocaleLowerCase('de');
+  if ((g.titel || '').toLocaleLowerCase('de').includes(s)) return true;
+  return g.nachrichten.some((n) => textAus(n.content).toLocaleLowerCase('de').includes(s));
+}
+
+/* Wie bei Claude: Heute, Gestern, Letzte 7 Tage, Letzte 30 Tage, dann Monate. */
+function gruppeVon(ms) {
+  const tag = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const tage = Math.round((tag(new Date()) - tag(new Date(ms))) / 86_400_000);
+  if (tage <= 0) return 'Heute';
+  if (tage === 1) return 'Gestern';
+  if (tage < 7) return 'Letzte 7 Tage';
+  if (tage < 30) return 'Letzte 30 Tage';
+  return new Date(ms).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+}
+
+function eintragHtml(g) {
+  if (zustand.umbenennen === g.id) {
+    return `<div class="eintrag aktiv"><input class="umbenennen" id="umbenennen" data-id="${g.id}"
+      value="${maskiere(g.titel || '')}" aria-label="Neuer Titel" maxlength="120"></div>`;
+  }
+  return `
+    <div class="eintrag${g.id === zustand.aktuell?.id ? ' aktiv' : ''}">
+      <button type="button" class="eintrag-knopf" data-act="oeffne" data-id="${g.id}">
+        <span class="eintrag-titel">${maskiere(g.titel || 'Ohne Titel')}</span>
+      </button>
+      <button type="button" class="eintrag-aktion" data-act="umbenennen" data-id="${g.id}" aria-label="Umbenennen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg>
+      </button>
+      <button type="button" class="eintrag-aktion eintrag-weg" data-act="loesche" data-id="${g.id}" aria-label="Gespräch löschen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>`;
+}
+
 function zeichneListe() {
   const liste = $('#liste');
   if (!liste) return;
@@ -392,16 +438,42 @@ function zeichneListe() {
     liste.innerHTML = '<p class="liste-leer">Noch keine Gespräche.</p>';
     return;
   }
-  liste.innerHTML = zustand.gespraeche.map((g) => `
-    <div class="eintrag${g.id === zustand.aktuell?.id ? ' aktiv' : ''}">
-      <button type="button" class="eintrag-knopf" data-act="oeffne" data-id="${g.id}">
-        <span class="eintrag-titel">${maskiere(g.titel || 'Ohne Titel')}</span>
-        <span class="eintrag-zeit">${kurzesDatum(g.geaendert)}</span>
-      </button>
-      <button type="button" class="eintrag-weg" data-act="loesche" data-id="${g.id}" aria-label="Gespräch löschen">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>`).join('');
+  const treffer = zustand.gespraeche.filter((g) => passtZurSuche(g, zustand.suche.trim()));
+  if (!treffer.length) {
+    liste.innerHTML = `<p class="liste-leer">Nichts gefunden für „${maskiere(zustand.suche.trim())}“.</p>`;
+    return;
+  }
+  let html = '';
+  let gruppe = '';
+  for (const g of treffer) {
+    const neu = gruppeVon(g.geaendert);
+    if (neu !== gruppe) {
+      gruppe = neu;
+      html += `<p class="liste-gruppe">${maskiere(gruppe)}</p>`;
+    }
+    html += eintragHtml(g);
+  }
+  liste.innerHTML = html;
+  const feld = $('#umbenennen');
+  if (feld) {
+    feld.focus();
+    feld.select();
+  }
+}
+
+async function umbenennenFertig(speichern) {
+  const feld = $('#umbenennen');
+  const id = zustand.umbenennen;
+  zustand.umbenennen = null;
+  const g = zustand.gespraeche.find((x) => x.id === id);
+  const titel = feld?.value.replace(/\s+/g, ' ').trim();
+  if (speichern && g && titel && titel !== g.titel) {
+    g.titel = titel;
+    // Umbenennen schiebt das Gespräch nicht nach oben
+    await speicher.speichereGespraech(g);
+  }
+  zeichneListe();
+  if (zustand.aktuell?.id === id) zeichneGespraech();
 }
 
 /* ---------- Gespräch ---------- */
@@ -437,20 +509,127 @@ function anhangHtml(a, { weg = null } = {}) {
     <span class="anhang-name">${maskiere(a.name)}</span>${x}</div>`;
 }
 
+const SYMBOLE = {
+  kopieren: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  bearbeiten: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg>',
+  neu: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>',
+  zurueck: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
+  vor: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+};
+
+/* ‹ 2 / 3 › – wenn es an dieser Stelle mehrere Versionen gibt */
+function versionenHtml(index) {
+  const v = variantenAn(zustand.aktuell, index);
+  if (!v) return '';
+  return `<span class="versionen">
+    <button type="button" class="knopf-icon" data-act="version" data-index="${index}" data-nr="${v.aktiv - 1}"
+      aria-label="Vorige Version"${v.aktiv === 0 ? ' disabled' : ''}>${SYMBOLE.zurueck}</button>
+    <span>${v.aktiv + 1} / ${v.anzahl}</span>
+    <button type="button" class="knopf-icon" data-act="version" data-index="${index}" data-nr="${v.aktiv + 1}"
+      aria-label="Nächste Version"${v.aktiv === v.anzahl - 1 ? ' disabled' : ''}>${SYMBOLE.vor}</button>
+  </span>`;
+}
+
+/* Claudes Gedanken (Zusammenfassung), aufklappbar wie bei Claude */
+function gedankenHtml(text, { laeuft = false } = {}) {
+  if (!text.trim() && !laeuft) return '';
+  return `<details class="gedanken"${laeuft ? ' data-laeuft' : ''}>
+    <summary>${laeuft ? 'Denkt nach …' : 'Gedanken'}</summary>
+    <div class="gedanken-text md">${markdownZuHtml(text)}</div>
+  </details>`;
+}
+
+function gedankenAus(inhalt) {
+  if (!Array.isArray(inhalt)) return '';
+  return inhalt.filter((b) => b?.type === 'thinking' && b.thinking).map((b) => b.thinking).join('\n\n');
+}
+
+/* Die Quellen einer Antwort mit Websuche: was Claude zitiert hat, sonst die
+ * gelesenen Seiten, sonst die ersten Suchtreffer. Jede Adresse einmal, nur
+ * http(s). */
+function quellenAus(inhalt) {
+  if (!Array.isArray(inhalt)) return [];
+  const gesehen = new Map();
+  const dazu = (url, titel) => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || gesehen.has(url)) return;
+    gesehen.set(url, String(titel || ''));
+  };
+  for (const b of inhalt) {
+    if (b?.type === 'text') for (const c of b.citations || []) dazu(c?.url, c?.title);
+  }
+  if (!gesehen.size) {
+    for (const b of inhalt) {
+      if (b?.type === 'web_fetch_tool_result') dazu(b.content?.url, b.content?.content?.title);
+    }
+  }
+  // Ohne Zitate (Opus filtert Suchergebnisse oft erst per Code): die ersten Treffer
+  if (!gesehen.size) {
+    for (const b of inhalt) {
+      if (b?.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+        for (const r of b.content.slice(0, 5)) dazu(r?.url, r?.title);
+      }
+    }
+  }
+  return [...gesehen].map(([url, titel]) => ({ url, titel }));
+}
+
+function quellenHtml(inhalt) {
+  const quellen = quellenAus(inhalt);
+  if (!quellen.length) return '';
+  return `<div class="quellen"><span class="quellen-titel">Quellen</span>${quellen.map((q) => {
+    let seite = q.url;
+    try { seite = new URL(q.url).hostname.replace(/^www\./, ''); } catch { /* bleibt die Adresse */ }
+    return `<a class="quelle" href="${maskiere(q.url)}" target="_blank" rel="noopener noreferrer" title="${maskiere(q.titel || q.url)}">
+      <span class="quelle-seite">${maskiere(seite)}</span>${q.titel ? `<span class="quelle-titel">${maskiere(q.titel)}</span>` : ''}</a>`;
+  }).join('')}</div>`;
+}
+
+function hatGesucht(inhalt) {
+  return Array.isArray(inhalt) && inhalt.some((b) => b?.type === 'server_tool_use' && /^web_(search|fetch)$/.test(b.name));
+}
+
+function beraterGefragt(inhalt) {
+  return Array.isArray(inhalt) && inhalt.some((b) => b?.type === 'server_tool_use' && b.name === 'advisor');
+}
+
 function nachrichtHtml(n, index) {
+  const laeuft = zustand.laeufe.has(zustand.aktuell?.id);
   if (n.role === 'user') {
     const text = typeof n.content === 'string' ? n.content : textAus(n.content);
     const anhaenge = anhaengeAus(n.content);
+    const anhangTeil = anhaenge.length ? `<div class="anhaenge">${anhaenge.map((a) => anhangHtml(a)).join('')}</div>` : '';
+    if (zustand.bearbeite === index) {
+      return `<div class="nachricht von-mir bearbeiten">
+        ${anhangTeil}
+        <div class="bearbeiten-feld">
+          <textarea id="bearbeitet" rows="3" aria-label="Frage bearbeiten">${maskiere(text)}</textarea>
+          <div class="reihe">
+            <button type="button" class="knopf-leise" data-act="bearbeiten-abbrechen">Abbrechen</button>
+            <button type="button" class="knopf-haupt" data-act="bearbeiten-senden" data-index="${index}">Senden</button>
+          </div>
+        </div></div>`;
+    }
     return `<div class="nachricht von-mir">
-      ${anhaenge.length ? `<div class="anhaenge">${anhaenge.map((a) => anhangHtml(a)).join('')}</div>` : ''}
-      ${text.trim() ? `<div class="blase">${maskiere(text)}</div>` : ''}</div>`;
+      ${anhangTeil}
+      ${text.trim() ? `<div class="blase">${maskiere(text)}</div>` : ''}
+      <div class="werkzeuge">
+        ${versionenHtml(index)}
+        <button type="button" class="knopf-icon" data-act="kopieren" data-index="${index}" aria-label="Kopieren">${SYMBOLE.kopieren}</button>
+        ${laeuft ? '' : `<button type="button" class="knopf-icon" data-act="bearbeite" data-index="${index}" aria-label="Bearbeiten">${SYMBOLE.bearbeiten}</button>`}
+      </div></div>`;
   }
   const text = textAus(n.content);
+  const berater = beraterGefragt(n.content) ? '<p class="berater-hinweis">Hat Fable 5.2 um Rat gefragt</p>' : '';
   return `
     <div class="nachricht von-claude">
+      ${gedankenHtml(gedankenAus(n.content))}${berater}
+      ${hatGesucht(n.content) && !quellenAus(n.content).length ? '<p class="berater-hinweis">Hat im Netz gesucht</p>' : ''}
       <div class="md">${markdownZuHtml(text)}</div>
+      ${quellenHtml(n.content)}
       <div class="werkzeuge">
-        <button type="button" class="knopf-klein" data-act="kopieren" data-index="${index}">Kopieren</button>
+        <button type="button" class="knopf-icon" data-act="kopieren" data-index="${index}" aria-label="Kopieren">${SYMBOLE.kopieren}</button>
+        ${laeuft ? '' : `<button type="button" class="knopf-icon" data-act="neu-erzeugen" data-index="${index}" aria-label="Neu erzeugen">${SYMBOLE.neu}</button>`}
+        ${versionenHtml(index)}
       </div>
     </div>`;
 }
@@ -460,14 +639,19 @@ function laufHier() {
 }
 
 function laufendHtml(l) {
-  const zustandText = l.berater ? 'fragt Fable um Rat' : l.denkt ? 'denkt nach' : 'liest';
+  const zustandText = l.werkzeug === 'sucht' ? 'sucht im Netz'
+    : l.werkzeug === 'liest' ? 'liest eine Seite'
+      : l.berater ? 'fragt Fable um Rat' : l.denkt ? 'denkt nach' : 'liest';
   const status = `<div class="denkt" role="status"><span></span><span></span><span></span>
       <em>${zustandText}</em></div>`;
+  // Die Gedanken stehen wie bei Claude zum Aufklappen da, solange sie entstehen
+  const gedanken = l.gedanken ? gedankenHtml(l.gedanken, { laeuft: !l.text }) : '';
+  const offen = l.gedankenOffen ? gedanken.replace('<details', '<details open') : gedanken;
   if (!l.text) {
-    return `<div class="nachricht von-claude laufend" id="laufend">${status}</div>`;
+    return `<div class="nachricht von-claude laufend" id="laufend">${offen}${status}</div>`;
   }
   // Fragt Opus mitten in der Antwort um Rat, steht der Hinweis unter dem Text.
-  return `<div class="nachricht von-claude laufend" id="laufend"><div class="md">${markdownZuHtml(l.text)}</div>${l.berater ? status : ''}</div>`;
+  return `<div class="nachricht von-claude laufend" id="laufend">${offen}<div class="md">${markdownZuHtml(l.text)}</div>${l.berater || l.werkzeug ? status : ''}</div>`;
 }
 
 /* Steht als Letztes eine Frage ohne Antwort da und läuft nichts mehr, etwa
@@ -571,13 +755,38 @@ function aktuelleWahl() {
   return {
     modell: MODELLE[k?.modell] ? k.modell : zustand.modell,
     aufwand: AUFWAENDE[k?.aufwand] ? k.aufwand : zustand.aufwand,
+    // Ältere Gespräche ohne Angabe: Websuche an, wie in der Funktion
+    websuche: k ? k.websuche !== false : zustand.websuche,
   };
+}
+
+const akt0 = (e) => e.target.closest('[data-act]')?.dataset.act;
+
+function zeichnePlusmenue(offen) {
+  const menue = $('#plusmenue');
+  const knopf = $('#knopf-plus');
+  if (!menue || !knopf) return;
+  menue.hidden = !offen;
+  knopf.setAttribute('aria-expanded', String(offen));
+  if (!offen) return;
+  const { websuche } = aktuelleWahl();
+  menue.innerHTML = `
+    <button type="button" role="menuitem" class="menue-zeile" data-act="anhang">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
+      Fotos oder PDFs hinzufügen</button>
+    <button type="button" role="menuitemcheckbox" aria-checked="${websuche}" class="menue-zeile" data-act="websuche-umschalten">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg>
+      Websuche
+      <span class="schalter${websuche ? ' an' : ''}" aria-hidden="true"><span></span></span>
+    </button>`;
 }
 
 function zeichneModellknopf() {
   const knopf = $('#knopf-modell');
   if (!knopf) return;
-  const { modell, aufwand } = aktuelleWahl();
+  const { modell, aufwand, websuche } = aktuelleWahl();
+  const chip = $('#chip-websuche');
+  if (chip) chip.hidden = !websuche;
   knopf.innerHTML = `${maskiere(MODELLE[modell].kurz)}${aufwand === 'medium' ? '' : ` · ${maskiere(AUFWAENDE[aufwand].name)}`}
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
 }
@@ -609,15 +818,18 @@ async function waehle(art, wert) {
   const id = nutzerId();
   if (art === 'modell' && MODELLE[wert]) zustand.modell = wert;
   if (art === 'aufwand' && AUFWAENDE[wert]) zustand.aufwand = wert;
-  await speicher.setzeEinstellung(id, art, art === 'modell' ? zustand.modell : zustand.aufwand);
+  if (art === 'websuche') zustand.websuche = Boolean(wert);
+  const neu = { modell: zustand.modell, aufwand: zustand.aufwand, websuche: zustand.websuche }[art];
+  await speicher.setzeEinstellung(id, art, neu);
   const g = zustand.aktuell;
   if (g?.nachrichten.length) {
     // Gilt im offenen Gespräch ab der nächsten Frage
-    g.kontext = { ...g.kontext, [art]: art === 'modell' ? zustand.modell : zustand.aufwand };
+    g.kontext = { ...g.kontext, [art]: neu };
     await merke(g);
   }
   zeichneModellknopf();
-  zeichneModellmenue(true);
+  if (art === 'websuche') zeichnePlusmenue(true);
+  else zeichneModellmenue(true);
 }
 
 function zeichneSendeknopf() {
@@ -639,7 +851,10 @@ function neuesGespraech() {
     erstellt: Date.now(),
     geaendert: Date.now(),
     // Wird hier festgehalten und danach nie mehr geändert (siehe store.js).
-    kontext: { ueberMich: zustand.ueberMich, datum: heute(), modell: zustand.modell, aufwand: zustand.aufwand },
+    kontext: {
+      ueberMich: zustand.ueberMich, datum: heute(), modell: zustand.modell, aufwand: zustand.aufwand,
+      websuche: zustand.websuche,
+    },
     nachrichten: [],
     verbrauch: [],
   };
@@ -700,10 +915,13 @@ async function antwortHolen(g) {
         signal: lauf.ctrl.signal,
         beiEreignis: (e) => {
           if (e.t === 'denkt') lauf.denkt = true;
+          if (e.t === 'gedanke') lauf.gedanken = (lauf.gedanken || '') + e.d;
           if (e.t === 'berater') lauf.berater = true;
+          if (e.t === 'sucht' || e.t === 'liest') lauf.werkzeug = e.t;
           if (e.t === 'text') {
             lauf.text += e.d;
             lauf.berater = false;
+            lauf.werkzeug = null;
           }
           zeichneLaufendBald();
         },
@@ -923,10 +1141,54 @@ app.addEventListener('change', (e) => {
   if (e.target.matches('#wahl-modell, #wahl-aufwand')) speichereWahl(e.target);
 });
 
+app.addEventListener('input', (e) => {
+  if (e.target.id === 'suche') {
+    zustand.suche = e.target.value;
+    zeichneListe();
+  }
+  if (e.target.id === 'bearbeitet') passeHoeheAn(e.target);
+});
+
+app.addEventListener('keydown', (e) => {
+  if (e.target.id === 'umbenennen') {
+    if (e.key === 'Enter') { e.preventDefault(); umbenennenFertig(true); }
+    if (e.key === 'Escape') { e.preventDefault(); umbenennenFertig(false); }
+  }
+  if (e.target.id === 'bearbeitet' && e.key === 'Escape') {
+    zustand.bearbeite = null;
+    zeichneGespraech();
+  }
+});
+
+app.addEventListener('focusout', (e) => {
+  if (e.target.id === 'umbenennen' && zustand.umbenennen) umbenennenFertig(true);
+});
+
+// Aufgeklappte Gedanken bleiben offen, auch wenn die Antwort weiterläuft
+app.addEventListener('toggle', (e) => {
+  if (e.target.matches?.('#laufend details.gedanken')) {
+    const lauf = laufHier();
+    if (lauf) lauf.gedankenOffen = e.target.open;
+  }
+}, true);
+
+/* Frage bearbeiten oder Antwort neu erzeugen: eine neue Version ab dieser
+ * Stelle, die alte bleibt (verlauf.js). */
+async function neueVersion(stelle, nachrichten) {
+  const g = zustand.aktuell;
+  if (!g || zustand.laeufe.has(g.id)) return;
+  zustand.bearbeite = null;
+  if (zustand.hinweis?.id === g.id) zustand.hinweis = null;
+  neueVariante(g, stelle, nachrichten);
+  await merke(g);
+  await antwortHolen(g);
+}
+
 app.addEventListener('click', async (e) => {
   const ziel = e.target.closest('[data-act]');
-  // Ein Klick irgendwo anders schließt die Modellwahl
-  if (!e.target.closest('.wahl-halter')) zeichneModellmenue(false);
+  // Ein Klick irgendwo anders schließt die Menüs im Eingabefeld
+  if (!e.target.closest('.modell-halter')) zeichneModellmenue(false);
+  if (!e.target.closest('.plus-halter') || akt0(e) === 'anhang') zeichnePlusmenue(false);
   if (!ziel) return;
   const akt = ziel.dataset.act;
 
@@ -937,14 +1199,62 @@ app.addEventListener('click', async (e) => {
     zeigeAnhangFehler('');
   }
   if (akt === 'modellmenue') zeichneModellmenue($('#modellmenue')?.hidden);
+  if (akt === 'plusmenue') zeichnePlusmenue($('#plusmenue')?.hidden);
+  if (akt === 'websuche-umschalten') await waehle('websuche', !aktuelleWahl().websuche);
   if (akt === 'waehle-modell') await waehle('modell', ziel.dataset.wert);
   if (akt === 'waehle-aufwand') await waehle('aufwand', ziel.dataset.wert);
+
+  if (akt === 'umbenennen') {
+    zustand.umbenennen = ziel.dataset.id;
+    zeichneListe();
+  }
+  if (akt === 'titel-umbenennen' && zustand.aktuell?.nachrichten.length) {
+    zustand.umbenennen = zustand.aktuell.id;
+    if (!gibtEs(zustand.aktuell)) zustand.umbenennen = null;
+    leiste(true);
+    zeichneListe();
+  }
+  if (akt === 'bearbeite') {
+    zustand.bearbeite = Number(ziel.dataset.index);
+    zeichneGespraech();
+    const feld = $('#bearbeitet');
+    if (feld) {
+      passeHoeheAn(feld);
+      feld.focus();
+      feld.setSelectionRange(feld.value.length, feld.value.length);
+    }
+  }
+  if (akt === 'bearbeiten-abbrechen') {
+    zustand.bearbeite = null;
+    zeichneGespraech();
+  }
+  if (akt === 'bearbeiten-senden') {
+    const stelle = Number(ziel.dataset.index);
+    const alt = zustand.aktuell?.nachrichten[stelle];
+    const text = $('#bearbeitet')?.value ?? '';
+    const anhaenge = anhaengeAus(alt?.content);
+    if (!alt || (!text.trim() && !anhaenge.length)) return;
+    await neueVersion(stelle, [{ role: 'user', content: inhaltMit(text, anhaenge) }]);
+  }
+  if (akt === 'neu-erzeugen') {
+    await neueVersion(Number(ziel.dataset.index), []);
+  }
+  if (akt === 'version') {
+    const g = zustand.aktuell;
+    if (!g || zustand.laeufe.has(g.id)) return;
+    if (wechsleVariante(g, Number(ziel.dataset.index), Number(ziel.dataset.nr))) {
+      if (zustand.hinweis?.id === g.id) zustand.hinweis = null;
+      await speicher.speichereGespraech(g);
+      zeichneGespraech();
+    }
+  }
 
   if (akt === 'leiste') leiste(true);
   if (akt === 'leiste-zu') leiste(false);
 
   if (akt === 'neu') {
     zustand.aktuell = null;
+    zustand.bearbeite = null;
     leiste(false);
     zeichneListe();
     zeichneGespraech({ ansEnde: true });
@@ -953,6 +1263,7 @@ app.addEventListener('click', async (e) => {
 
   if (akt === 'oeffne') {
     zustand.aktuell = zustand.gespraeche.find((g) => g.id === ziel.dataset.id) || null;
+    zustand.bearbeite = null;
     leiste(false);
     zeichneListe();
     zeichneGespraech({ ansEnde: true });
@@ -976,10 +1287,14 @@ app.addEventListener('click', async (e) => {
     if (!n) return;
     try {
       await navigator.clipboard.writeText(textAus(n.content));
-      ziel.textContent = 'Kopiert';
-      setTimeout(() => { ziel.textContent = 'Kopieren'; }, 1500);
+      ziel.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>';
+      ziel.setAttribute('aria-label', 'Kopiert');
+      setTimeout(() => {
+        ziel.innerHTML = SYMBOLE.kopieren;
+        ziel.setAttribute('aria-label', 'Kopieren');
+      }, 1500);
     } catch {
-      ziel.textContent = 'Ging nicht';
+      ziel.setAttribute('aria-label', 'Kopieren ging nicht');
     }
   }
 
@@ -1028,6 +1343,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     leiste(false);
     zeichneModellmenue(false);
+    zeichnePlusmenue(false);
   }
 });
 

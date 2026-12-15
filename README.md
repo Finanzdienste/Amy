@@ -21,8 +21,24 @@ Console, nicht über ein Claude-Abo.
   Eingabefeld; abgeschickt wird erst mit ↑.
 - **Gespräche** wie im gewohnten Chat. Die Antwort erscheint, während sie
   entsteht, und lässt sich mit dem Stopp-Knopf anhalten.
-- **Mehrere Gespräche** in einer Liste. Auf dem Handy zieht man sie über
-  ☰ heraus, am Rechner steht sie links.
+- **Seitenleiste wie bei Claude:** Gespräche nach Heute, Gestern, Letzte
+  7 Tage, Letzte 30 Tage und Monaten, eine Suche über Titel und Text und
+  zum Umbenennen der Stift (oder ein Tipp auf den Titel oben). Auf dem Handy
+  zieht man sie über ☰ heraus, am Rechner steht sie links.
+- **Bearbeiten und neu erzeugen:** Eine Frage lässt sich bearbeiten, eine
+  Antwort neu erzeugen. Beides gibt eine neue Version ab dieser Stelle; die
+  alte bleibt und kommt mit ‹ › zurück (`js/verlauf.js`). Für die API ist
+  jeder Weg ein normales Gespräch, vorne unverändert.
+- **Websuche wie bei Claude:** Claude kann im Netz suchen (`web_search`)
+  und Seiten lesen (`web_fetch`), wenn eine Frage aktuelle Angaben braucht.
+  Während der Suche steht „sucht im Netz“ da, unter der Antwort die Quellen
+  (Zitate, sonst gelesene Seiten, sonst die ersten Treffer). Unter ＋ lässt
+  sie sich ausschalten; das gilt im Gespräch ab der nächsten Frage und für
+  neue Gespräche. Eine Suche kostet 1 Cent extra; Haiku nutzt die einfachen
+  Fassungen der Werkzeuge.
+- **Gedanken zum Aufklappen:** Die Funktion holt eine Zusammenfassung von
+  Claudes Denken (`display: "summarized"`) und schickt sie mit; die App zeigt
+  sie wie Claude über der Antwort, zugeklappt.
 - **Über mich:** Ein paar Sätze über sich, die Claude zu Beginn jedes neuen
   Gesprächs mitbekommt, etwa den Namen oder wie man Antworten am liebsten hat.
 - **Fotos und PDFs:** Über ＋ im Eingabefeld (oder Einfügen und
@@ -37,8 +53,7 @@ Console, nicht über ein Claude-Abo.
 - **Verbrauch:** Unter „Über mich & Einstellungen“ steht, was die Antworten
   auf diesem Gerät im laufenden Monat ungefähr gekostet haben.
 
-In Arbeit, damit die App wie Claude selbst aufgebaut ist: Seitenleiste mit
-Suche, Nachrichten bearbeiten und neu erzeugen, Websuche, Gedächtnis,
+In Arbeit, damit die App wie Claude selbst aufgebaut ist: Gedächtnis,
 Projekte und Artefakte.
 
 ## Einrichten

@@ -223,6 +223,8 @@ export async function starteAttrappe() {
       const langsam = /langsam/i.test(frage);
       const berater = /berater|pause/i.test(frage);
       const pausiert = /pause/i.test(frage) && !fortsetzung;
+      // „aktuell“: Claude sucht im Netz (nur, wenn die Websuche dabei ist)
+      const sucht = /aktuell/i.test(frage) && !fortsetzung && (koerper.tools || []).some((t) => t.name === 'web_search');
 
       const stuecke = langsam ? Array.from({ length: 200 }, (_, i) => `Wort${i} `) : text.match(/.{1,12}/gs);
 
@@ -244,6 +246,10 @@ export async function starteAttrappe() {
       });
       if (!fortsetzung) {
         sende('content_block_start', { index, content_block: { type: 'thinking', thinking: '', signature: '' } });
+        // „gedanken“: eine Zusammenfassung der Gedanken (display: summarized)
+        if (/gedanken/i.test(frage)) {
+          sende('content_block_delta', { index, delta: { type: 'thinking_delta', thinking: 'Ich überlege, **was gemeint ist**.' } });
+        }
         sende('content_block_delta', { index, delta: { type: 'signature_delta', signature: `sig-${nr}` } });
         sende('content_block_stop', { index });
         index++;
@@ -271,14 +277,31 @@ export async function starteAttrappe() {
           content: { type: 'advisor_redacted_result', encrypted_content: `enc-${nr}`, stop_reason: 'end_turn' },
         });
       }
-      sende('content_block_start', { index, content_block: { type: 'text', text: '' } });
+      const QUELLE = { url: 'https://beispiel.de/nachrichten', title: 'Beispiel-Nachrichten' };
+      if (sucht) {
+        sende('content_block_start', { index, content_block: { type: 'server_tool_use', id: `srvtoolu_s${nr}`, name: 'web_search', input: {} } });
+        sende('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: '{"query":"aktuelle Nachrichten"}' } });
+        sende('content_block_stop', { index });
+        index++;
+        block({
+          type: 'web_search_tool_result', tool_use_id: `srvtoolu_s${nr}`,
+          content: [
+            { type: 'web_search_result', ...QUELLE, encrypted_content: 'enc', page_age: '1 day' },
+            { type: 'web_search_result', url: 'https://zweite.de/', title: 'Zweite Seite', encrypted_content: 'enc2', page_age: null },
+          ],
+        });
+      }
+      sende('content_block_start', { index, content_block: { type: 'text', text: '', ...(sucht ? { citations: [] } : {}) } });
+      if (sucht) {
+        sende('content_block_delta', { index, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', ...QUELLE, cited_text: 'Heute ist viel los.', encrypted_index: 'ei' } } });
+      }
       for (const s of stuecke) {
         if (res.destroyed) return;
         sende('content_block_delta', { index, delta: { type: 'text_delta', text: s } });
         await warte(langsam ? 40 : 5);
       }
       sende('content_block_stop', { index });
-      const usage = { output_tokens: 500 };
+      const usage = { output_tokens: 500, ...(sucht ? { server_tool_use: { web_search_requests: 1 } } : {}) };
       if (berater) {
         usage.iterations = [
           { type: 'message', input_tokens: 1000, output_tokens: 500, cache_creation_input_tokens: 0, cache_read_input_tokens: 2000 },

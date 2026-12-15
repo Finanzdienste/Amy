@@ -58,6 +58,29 @@ export const WERKZEUGE = [{
   caching: { type: "ephemeral", ttl: "5m" },
 }];
 
+/*
+ * Websuche und Seiten lesen, wie bei Claude. Die Werkzeuge laufen bei
+ * Anthropic; eine Suche kostet 1 Cent extra, Seiten lesen nur die Tokens.
+ * Haiku kennt nur die einfachen Fassungen ohne Filtern per Code.
+ */
+export const WEB_WERKZEUGE = [
+  { type: "web_search_20260209", name: "web_search" },
+  { type: "web_fetch_20260209", name: "web_fetch" },
+];
+export const WEB_WERKZEUGE_EINFACH = [
+  { type: "web_search_20250305", name: "web_search" },
+  { type: "web_fetch_20250910", name: "web_fetch" },
+];
+
+/* Die Werkzeuge einer Anfrage – in fester Reihenfolge, damit sie im ganzen
+ * Gespräch gleich bleiben, solange niemand etwas umstellt. */
+export function werkzeugeFuer(wahl: { modell: string; berater: boolean; websuche: boolean }) {
+  const liste: unknown[] = [];
+  if (wahl.berater) liste.push(...WERKZEUGE);
+  if (wahl.websuche) liste.push(...(/haiku/.test(wahl.modell) ? WEB_WERKZEUGE_EINFACH : WEB_WERKZEUGE));
+  return liste;
+}
+
 /* Wie oft eine pausierte Antwort (pause_turn) höchstens fortgesetzt wird. */
 const MAX_FORTSETZUNGEN = 5;
 
@@ -90,6 +113,8 @@ export type Kontext = {
   /** Beim Anlegen des Gesprächs gewählt; fehlt bei älteren Gesprächen. */
   modell?: string;
   aufwand?: string;
+  /** Websuche an (Vorgabe) oder aus; im Eingabefeld unter ＋ umstellbar. */
+  websuche?: boolean;
 };
 
 /*
@@ -116,7 +141,7 @@ export const AUFWAENDE = ["low", "medium", "high", "xhigh", "max"];
 export function einstellungenAus(kontext: Kontext) {
   const wahl = MODELLE[kontext.modell ?? ""] ?? MODELLE[MODELL];
   const aufwand = AUFWAENDE.includes(kontext.aufwand ?? "") ? kontext.aufwand! : "medium";
-  return { modell: wahl.modell, aufwand, berater: wahl.berater };
+  return { modell: wahl.modell, aufwand, berater: wahl.berater, websuche: kontext.websuche !== false };
 }
 
 /*
@@ -129,7 +154,7 @@ export function einstellungenAus(kontext: Kontext) {
  * Wer diesen Text ändert, ändert ihn auch für laufende Gespräche. Das geht,
  * kostet aber beim nächsten Mal in jedem dieser Gespräche den Zwischenspeicher.
  */
-export function systemText(kontext: Kontext, { berater = true } = {}): string {
+export function systemText(kontext: Kontext, { berater = true, websuche = false } = {}): string {
   const teile = [
     "Du sprichst mit jemandem über eine kleine private Chat-App. " +
       "Antworte in der Sprache, in der man dir schreibt, und so lang, " +
@@ -137,8 +162,14 @@ export function systemText(kontext: Kontext, { berater = true } = {}): string {
       "wenn jemand etwas Gründliches braucht.",
     "Die App zeigt Markdown an: Überschriften, Listen, Fett und Kursiv, " +
       "Links, Code und einfache Tabellen.",
-    "In dieser App hast du keinen Zugang zum Internet. Wenn eine Frage " +
-      "von Ereignissen nach deinem Wissensstand abhängen könnte, sag das.",
+    websuche
+      ? "Du kannst mit web_search im Internet suchen und mit web_fetch " +
+        "Seiten lesen. Tu das, wenn eine Frage aktuelle oder genaue Angaben " +
+        "braucht, die du nicht sicher weißt (Nachrichten, Preise, Öffnungszeiten, " +
+        "Termine), oder wenn jemand einen Link schickt; sonst antworte aus " +
+        "deinem Wissen. Die App zeigt die Quellen unter der Antwort."
+      : "In dieser App hast du keinen Zugang zum Internet. Wenn eine Frage " +
+        "von Ereignissen nach deinem Wissensstand abhängen könnte, sag das.",
   ];
   if (berater) {
     teile.push(
@@ -356,6 +387,7 @@ export function erstelleHandler(env: Umgebung) {
 
     const wahl = einstellungenAus(eingabe.kontext ?? {});
     const system = [{ type: "text", text: systemText(eingabe.kontext ?? {}, wahl) }];
+    const werkzeuge = werkzeugeFuer(wahl);
     const anfrage = (verlauf: unknown[]) =>
       client.beta.messages.stream({
         model: wahl.modell,
@@ -365,9 +397,12 @@ export function erstelleHandler(env: Umgebung) {
         // deno-lint-ignore no-explicit-any
         messages: verlauf as any,
         // deno-lint-ignore no-explicit-any
-        ...(wahl.berater ? { tools: WERKZEUGE as any } : {}),
+        ...(werkzeuge.length ? { tools: werkzeuge as any } : {}),
         thinking: {
           type: "adaptive",
+          // Eine Zusammenfassung der Gedanken, zum Aufklappen in der App wie
+          // bei Claude. Gedacht und bezahlt wird gleich viel.
+          display: "summarized",
           block_binding: { prefix_mismatch_behavior: "drop_block" },
         },
         output_config: { effort: wahl.aufwand as "medium" },
@@ -424,9 +459,13 @@ export function erstelleHandler(env: Umgebung) {
                 if (block.type === "server_tool_use" && block.name === "advisor") {
                   sende({ t: "berater" });
                 }
+                if (block.type === "server_tool_use" && block.name === "web_search") sende({ t: "sucht" });
+                if (block.type === "server_tool_use" && block.name === "web_fetch") sende({ t: "liest" });
               } else if (ereignis.type === "content_block_delta") {
                 if (ereignis.delta.type === "text_delta") {
                   sende({ t: "text", d: ereignis.delta.text });
+                } else if (ereignis.delta.type === "thinking_delta") {
+                  sende({ t: "gedanke", d: ereignis.delta.thinking });
                 }
               } else if ((ereignis as { type: string }).type === "ping" && !abgebrochen) {
                 // Hält die Verbindung offen, während Claude nachdenkt.

@@ -155,3 +155,32 @@ test('Anhänge: Blöcke für die API und zurück zum Anzeigen', async () => {
   assert.deepEqual(anhaengeAus(inhalt).map((a) => [a.art, a.name]), [['bild', 'Foto'], ['pdf', 'b.pdf']]);
   assert.deepEqual(anhaengeAus('Text'), []);
 });
+
+test('Versionen: neu, wechseln, tiefer liegende bleiben beim Wechseln erhalten', async () => {
+  const { neueVariante, wechsleVariante, variantenAn } = await import('../js/verlauf.js');
+  const f = (t) => ({ role: 'user', content: t });
+  const a = (t) => ({ role: 'assistant', content: [{ type: 'text', text: t }] });
+  const g = { nachrichten: [f('1'), a('A1'), f('2'), a('A2')] };
+  // Antwort 2 neu erzeugen
+  neueVariante(g, 3, [a('A2b')]);
+  assert.deepEqual(variantenAn(g, 3), { aktiv: 1, anzahl: 2 });
+  // Frage 1 bearbeiten: tiefer liegende Version gehört zum alten Weg
+  neueVariante(g, 0, [f('1b'), a('A1b')]);
+  assert.deepEqual(g.nachrichten.map((n) => n.content[0]?.text ?? n.content), ['1b', 'A1b']);
+  assert.equal(variantenAn(g, 3), null);
+  // Zurück zum alten Weg: dort ist auch die zweite Antwort samt ihrer Versionen wieder da
+  assert.ok(wechsleVariante(g, 0, 0));
+  assert.deepEqual(g.nachrichten.map((n) => n.content[0]?.text ?? n.content), ['1', 'A1', '2', 'A2b']);
+  assert.deepEqual(variantenAn(g, 3), { aktiv: 1, anzahl: 2 });
+  assert.ok(wechsleVariante(g, 3, 0));
+  assert.equal(g.nachrichten.at(-1).content[0].text, 'A2');
+  // Und wieder zum neuen Weg
+  assert.ok(wechsleVariante(g, 0, 1));
+  assert.equal(g.nachrichten.length, 2);
+  assert.equal(wechsleVariante(g, 0, 5), false);
+  assert.equal(variantenAn({ nachrichten: [] }, 0), null);
+});
+
+test('Kosten: eine Websuche kostet 1 Cent extra', () => {
+  assert.ok(Math.abs(kostenUSD({ input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 3 } }) - 0.03) < 1e-9);
+});

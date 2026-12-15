@@ -358,34 +358,88 @@ svg {
   color: var(--text-leise);
 }
 
-.eintrag-weg {
+.eintrag-aktion {
   flex: none;
-  width: 2.2rem;
-  height: 2.2rem;
-  margin-right: 0.2rem;
+  width: 2rem;
+  height: 2rem;
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
   color: var(--text-leise);
-  display: grid;
+  display: none;
   place-items: center;
-  opacity: 0;
 }
 
-.eintrag-weg svg {
+.eintrag-weg {
+  margin-right: 0.2rem;
+}
+
+.eintrag-aktion svg {
   width: 1rem;
   height: 1rem;
 }
 
-.eintrag:hover .eintrag-weg,
-.eintrag-weg:focus-visible {
-  opacity: 1;
+.eintrag-aktion:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.eintrag:hover .eintrag-aktion,
+.eintrag.aktiv .eintrag-aktion,
+.eintrag-aktion:focus-visible {
+  display: grid;
 }
 
 @media (pointer: coarse) {
-  .eintrag-weg {
-    opacity: 0.55;
+  .eintrag .eintrag-aktion {
+    display: grid;
+    opacity: 0.6;
   }
+}
+
+.umbenennen {
+  width: 100%;
+  margin: 0.15rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--akzent);
+  border-radius: 0.55rem;
+  background: var(--feld);
+  color: var(--text);
+  font-size: 0.95rem;
+}
+
+.liste-gruppe {
+  margin: 0.9rem 0.7rem 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-leise);
+}
+
+.suche {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.6rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 0.65rem;
+  background: var(--hover);
+  color: var(--text-leise);
+}
+
+.suche svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.suche input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.92rem;
 }
 
 .leiste-fuss {
@@ -407,6 +461,7 @@ svg {
 
 .titel {
   flex: 1;
+  cursor: pointer;
   min-width: 0;
   margin: 0;
   font-size: 1rem;
@@ -1339,4 +1394,263 @@ svg {
 
 .einst .guthaben p {
   margin: 0.5rem 0 0;
+}
+
+/* ---------- Aktionen an Nachrichten, Versionen, Gedanken ---------- */
+
+.knopf-icon {
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text-leise);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+}
+
+.knopf-icon svg {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.knopf-icon:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.knopf-icon:disabled {
+  opacity: 0.35;
+}
+
+.werkzeuge {
+  display: flex;
+  align-items: center;
+  gap: 0.1rem;
+}
+
+.von-mir .werkzeuge {
+  margin: 0.2rem -0.3rem 0 0;
+}
+
+.von-mir:hover .werkzeuge,
+.von-mir .werkzeuge:focus-within {
+  opacity: 1;
+}
+
+.versionen {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.05rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+  font-variant-numeric: tabular-nums;
+}
+
+.versionen .knopf-icon {
+  width: 1.6rem;
+}
+
+.gedanken {
+  margin-bottom: 0.6rem;
+  border: 1px solid var(--linie);
+  border-radius: 0.75rem;
+  background: var(--hinweis-grund);
+  max-width: 100%;
+}
+
+.gedanken summary {
+  cursor: pointer;
+  padding: 0.45rem 0.8rem;
+  font-size: 0.88rem;
+  color: var(--text-leise);
+  list-style: none;
+}
+
+.gedanken summary::-webkit-details-marker {
+  display: none;
+}
+
+.gedanken summary::before {
+  content: '▸';
+  display: inline-block;
+  width: 1rem;
+  font-size: 0.8em;
+  transition: transform 0.15s;
+}
+
+.gedanken[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.gedanken[data-laeuft] summary {
+  animation: pulsieren 1.4s ease-in-out infinite;
+}
+
+@keyframes pulsieren {
+  50% { opacity: 0.5; }
+}
+
+.gedanken-text {
+  padding: 0 0.9rem 0.6rem;
+  font-size: 0.9rem;
+  color: var(--text-leise);
+}
+
+.berater-hinweis {
+  margin: 0 0 0.5rem;
+  font-size: 0.82rem;
+  color: var(--text-leise);
+}
+
+.bearbeiten-feld {
+  width: min(100%, 36rem);
+  padding: 0.5rem;
+  border: 1px solid var(--akzent);
+  border-radius: 1rem;
+  background: var(--feld);
+}
+
+.bearbeiten-feld textarea {
+  width: 100%;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.45;
+  padding: 0.3rem 0.4rem;
+}
+
+.bearbeiten-feld .reihe {
+  justify-content: flex-end;
+}
+
+/* ---------- Plus-Menü, Websuche, Quellen ---------- */
+
+.menue-links {
+  left: 0;
+  right: auto;
+}
+
+.menue-zeile {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  border: 0;
+  border-radius: 0.65rem;
+  background: transparent;
+  color: var(--text);
+  padding: 0.6rem 0.65rem;
+  font-size: 0.95rem;
+  text-align: left;
+}
+
+.menue-zeile:hover {
+  background: var(--hover);
+}
+
+.menue-zeile svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: none;
+  color: var(--text-leise);
+}
+
+.schalter {
+  margin-left: auto;
+  width: 2.3rem;
+  height: 1.35rem;
+  border-radius: 999px;
+  background: var(--linie-stark);
+  position: relative;
+  flex: none;
+  transition: background 0.15s;
+}
+
+.schalter span {
+  position: absolute;
+  top: 0.15rem;
+  left: 0.15rem;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+
+.schalter.an {
+  background: var(--akzent);
+}
+
+.schalter.an span {
+  transform: translateX(0.95rem);
+}
+
+.werkzeug-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: 0.15rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 999px;
+  background: var(--aktiv);
+  color: var(--akzent);
+  font-size: 0.8rem;
+}
+
+.werkzeug-chip svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.werkzeug-chip[hidden] {
+  display: none;
+}
+
+.quellen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
+.quellen-titel {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-leise);
+  margin-right: 0.2rem;
+}
+
+.quelle {
+  display: inline-flex;
+  flex-direction: column;
+  max-width: 14rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--linie-stark);
+  border-radius: 0.65rem;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+
+.quelle:hover {
+  background: var(--hover);
+}
+
+.quelle-seite {
+  color: var(--akzent);
+  font-weight: 600;
+}
+
+.quelle-titel {
+  color: var(--text-leise);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
