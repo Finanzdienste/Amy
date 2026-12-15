@@ -434,6 +434,106 @@ test('Frage ohne Antwort: Hinweis nach dem Neuladen, und nach dem Hintergrund wi
   await kontext.close();
 });
 
+// Ein 1×1-PNG und ein winziges PDF, erfunden
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+
+test('Anhänge: Foto und PDF über ＋, entfernen, senden, nach dem Neuladen noch da', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await seite.setInputFiles('#datei', [
+    { name: 'urlaub.png', mimeType: 'image/png', buffer: PNG },
+    { name: 'brief.pdf', mimeType: 'application/pdf', buffer: PDF },
+    { name: 'notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('x') },
+  ]);
+  await seite.waitForSelector('#anhang-reihe .anhang.pdf');
+  assert.equal(await seite.locator('#anhang-reihe .anhang').count(), 2);
+  assert.match(await seite.textContent('#anhang-fehler'), /nur Fotos und PDFs/);
+  // Ein zweites Foto dazu und wieder weg
+  await seite.setInputFiles('#datei', [{ name: 'weg.png', mimeType: 'image/png', buffer: PNG }]);
+  await seite.waitForFunction(() => document.querySelectorAll('#anhang-reihe .anhang').length === 3);
+  await seite.click('#anhang-reihe .anhang:nth-child(3) [data-act=anhang-weg]');
+  assert.equal(await seite.locator('#anhang-reihe .anhang').count(), 2);
+
+  await frage(seite, 'Was steht da drin?');
+  await warteAufAntwort(seite);
+  const inhalt = attrappe.anfragen.at(-1).koerper.messages.at(-1).content;
+  assert.equal(inhalt.length, 3);
+  assert.equal(inhalt[0].type, 'image');
+  assert.equal(inhalt[0].source.media_type, 'image/jpeg');
+  assert.equal(inhalt[1].type, 'document');
+  assert.equal(inhalt[1].source.media_type, 'application/pdf');
+  assert.equal(inhalt[1].title, 'brief.pdf');
+  assert.equal(Buffer.from(inhalt[1].source.data, 'base64').toString(), PDF.toString());
+  assert.deepEqual(inhalt[2], { type: 'text', text: 'Was steht da drin?' });
+  assert.equal(await seite.locator('#anhang-reihe .anhang').count(), 0);
+
+  await seite.reload();
+  await seite.waitForSelector('.eintrag');
+  await seite.click('.eintrag-knopf');
+  await seite.waitForSelector('.von-mir .anhang.bild img');
+  assert.match(await seite.textContent('.von-mir .anhang.pdf'), /brief\.pdf/);
+  assert.match(await seite.textContent('.von-mir .blase'), /Was steht da drin\?/);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Anhänge: nur ein PDF ohne Text geht, der Titel ist der Dateiname; große Fotos werden verkleinert', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await seite.setInputFiles('#datei', [{ name: 'rechnung.pdf', mimeType: 'application/pdf', buffer: PDF }]);
+  await seite.waitForSelector('#anhang-reihe .anhang.pdf');
+  gezaehlt = attrappe.anfragen.length;
+  await seite.click('#senden');
+  await warteAufAntwort(seite);
+  const inhalt = attrappe.anfragen.at(-1).koerper.messages.at(-1).content;
+  assert.equal(inhalt.length, 1);
+  assert.equal(inhalt[0].type, 'document');
+  assert.equal(await seite.textContent('#titel'), 'rechnung.pdf');
+
+  // 4000×3000 Pixel werden 1568×1176, als JPEG
+  const masse = await seite.evaluate(async () => {
+    const { anhangLesen } = await import('./js/anhaenge.js');
+    const c = document.createElement('canvas');
+    c.width = 4000; c.height = 3000;
+    c.getContext('2d').fillRect(0, 0, 10, 10);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const a = await anhangLesen(new File([blob], 'gross.png', { type: 'image/png' }));
+    const bild = await createImageBitmap(await (await fetch(`data:${a.medienTyp};base64,${a.daten}`)).blob());
+    return [a.medienTyp, bild.width, bild.height];
+  });
+  assert.deepEqual(masse, ['image/jpeg', 1568, 1176]);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Modellwahl im Eingabefeld: gilt im offenen Gespräch ab der nächsten Frage', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  assert.match(await seite.textContent('#knopf-modell'), /Opus 5\.5/);
+  await frage(seite, 'Erste Frage');
+  await warteAufAntwort(seite);
+  assert.equal(attrappe.anfragen.at(-1).koerper.model, 'claude-opus-5-5');
+
+  await seite.click('#knopf-modell');
+  await seite.waitForSelector('#modellmenue:not([hidden])');
+  await seite.click('#modellmenue [data-wert=claude-sonnet-5-5]');
+  await seite.click('#modellmenue [data-wert=high]');
+  await seite.waitForSelector('#knopf-modell:has-text("Sonnet 5.5 · Hoch")');
+  // Ein Klick daneben schließt das Menü
+  await seite.click('#verlauf');
+  assert.equal(await seite.locator('#modellmenue[hidden]').count(), 1);
+
+  await frage(seite, 'Zweite Frage');
+  await warteAufAntwort(seite);
+  const k = attrappe.anfragen.at(-1).koerper;
+  assert.equal(k.model, 'claude-sonnet-5-5');
+  assert.deepEqual(k.output_config, { effort: 'high' });
+  assert.equal(k.messages.length, 3);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
 test('Modell und Aufwand wählen: gilt für neue Gespräche, das laufende bleibt', async () => {
   const { seite, kontext, fehler } = await neueSeite();
   await melde(seite, 'ich@test.de', 'geheim-ich');

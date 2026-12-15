@@ -12,12 +12,13 @@ import { anmelden, abmelden, gueltigesToken, sitzung } from './auth.js';
 import { Abbruch, frage, textAus, verbrauchHolen } from './api.js';
 import { markdownZuHtml, maskiere } from './markdown.js';
 import { alsDollar, kostenUSD } from './kosten.js';
+import { AnhangFehler, GRENZEN, anhaengeAus, anhangLesen, datenUrl, inhaltMit } from './anhaenge.js';
 import * as speicher from './store.js';
 import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '9';
+export const FASSUNG = '10';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -33,22 +34,32 @@ const BEGRUESST = 'fragmal.begruesst';
 /* Wählbar in den Einstellungen. Die Funktion amy-chat prüft dieselbe Liste. */
 const MODELLE = {
   'claude-opus-5-5': {
+    kurz: 'Opus 5.5',
+    zeile: 'Für fast alles – fragt bei Schwierigem Fable um Rat',
     name: 'Opus 5.5 mit Advisor (empfohlen)',
     text: 'Opus antwortet. Mit dem Advisor (so heißt das bei Anthropic) kann Opus bei schwierigen Fragen zwischendurch Fable 5.2, das stärkste Modell, um Rat fragen – nur dann wird es teurer. Schnell und günstig.',
   },
   'claude-opus-5-5-allein': {
+    kurz: 'Opus 5.5 ohne Advisor',
+    zeile: 'Nur Opus, etwas schneller und günstiger',
     name: 'Opus 5.5 ohne Advisor',
     text: 'Nur Opus, ohne Rückfrage bei Fable. Etwas schneller und günstiger, bei kniffligen Fragen etwas schwächer.',
   },
   'claude-sonnet-5-5': {
+    kurz: 'Sonnet 5.5',
+    zeile: 'Halb so teuer wie Opus und flott',
     name: 'Sonnet 5.5 mit Advisor (sparsam)',
     text: 'Halb so teuer wie Opus und flott. Mit dem Advisor fragt Sonnet bei schwierigen Fragen Fable 5.2 um Rat.',
   },
   'claude-haiku-5-5': {
+    kurz: 'Haiku 5.5',
+    zeile: 'Blitzschnell, kostet fast nichts',
     name: 'Haiku 5.5 (blitzschnell)',
     text: 'Das kleinste Modell: sehr schnell und kostet fast nichts. Gut für schnelle Fragen, nicht für Knifflige.',
   },
   'claude-fable-5-2': {
+    kurz: 'Fable 5.2',
+    zeile: 'Das stärkste – langsamer und doppelt so teuer',
     name: 'Fable 5.2 (das stärkste)',
     text: 'Fable antwortet selbst. Etwa doppelt so teuer und spürbar langsamer – lohnt sich für wirklich knifflige Sachen.',
   },
@@ -91,6 +102,7 @@ const zustand = {
   laeufe: new Map(), // Gespräch-ID → { ctrl, text, denkt }, solange eine Antwort entsteht
   hinweis: null, // { id, text, nochmal }
   ueberMich: '',
+  anhaenge: [], // Fotos und PDFs für die nächste Nachricht (anhaenge.js)
 };
 
 const $ = (sel) => app.querySelector(sel);
@@ -115,8 +127,8 @@ function kurzesDatum(ms) {
   return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' });
 }
 
-function titelAus(text) {
-  const eine = text.replace(/\s+/g, ' ').trim();
+function titelAus(text, anhaenge = []) {
+  const eine = text.replace(/\s+/g, ' ').trim() || anhaenge.map((a) => a.name).join(', ');
   return eine.length > 48 ? `${eine.slice(0, 46).trimEnd()} …` : eine;
 }
 
@@ -233,12 +245,26 @@ async function zeigeApp() {
         <div class="verlauf" id="verlauf" aria-live="polite"></div>
         <form class="eingabe" id="eingabe">
           <div class="eingabe-in">
+            <div class="anhang-reihe" id="anhang-reihe" hidden></div>
             <textarea id="frage" rows="1" placeholder="Schreib etwas …" aria-label="Nachricht"
               enterkeyhint="${grob ? 'enter' : 'send'}"></textarea>
-            <button type="submit" class="knopf-senden" id="senden" aria-label="Senden">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-            </button>
+            <div class="eingabe-leiste">
+              <button type="button" class="knopf-rund" data-act="anhang" aria-label="Foto oder PDF anhängen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <input type="file" id="datei" accept="image/*,application/pdf" multiple hidden>
+              <span class="lueckenfueller"></span>
+              <div class="wahl-halter">
+                <button type="button" class="knopf-modell" id="knopf-modell" data-act="modellmenue"
+                  aria-haspopup="true" aria-expanded="false"></button>
+                <div class="menue" id="modellmenue" role="menu" hidden></div>
+              </div>
+              <button type="submit" class="knopf-senden" id="senden" aria-label="Senden">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+              </button>
+            </div>
           </div>
+          <p class="anhang-fehler" id="anhang-fehler" role="alert" hidden></p>
         </form>
       </main>
     </div>
@@ -277,11 +303,38 @@ async function zeigeApp() {
       return;
     }
     const text = feld.value;
-    if (!text.trim()) return;
+    if (!text.trim() && !zustand.anhaenge.length) return;
+    const anhaenge = zustand.anhaenge;
+    zustand.anhaenge = [];
+    zeichneAnhaenge();
     feld.value = '';
     passeHoeheAn(feld);
-    senden(text);
+    senden(text, anhaenge);
   });
+  $('#datei').addEventListener('change', (e) => {
+    anhaengeDazu([...e.target.files]);
+    e.target.value = '';
+  });
+  // Ein Foto aus der Zwischenablage oder hineingezogen
+  feld.addEventListener('paste', (e) => {
+    const dateien = [...(e.clipboardData?.files || [])];
+    if (dateien.length) {
+      e.preventDefault();
+      anhaengeDazu(dateien);
+    }
+  });
+  const haupt = $('.haupt');
+  haupt.addEventListener('dragover', (e) => {
+    if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault();
+  });
+  haupt.addEventListener('drop', (e) => {
+    const dateien = [...(e.dataTransfer?.files || [])];
+    if (!dateien.length) return;
+    e.preventDefault();
+    anhaengeDazu(dateien);
+  });
+  zeichneModellknopf();
+  zeichneAnhaenge();
 
   zeichneListe();
   zeichneGespraech({ ansEnde: true });
@@ -374,10 +427,23 @@ function leererZustand() {
     </div>`;
 }
 
+function anhangHtml(a, { weg = null } = {}) {
+  const x = weg === null ? '' : `<button type="button" class="anhang-weg" data-act="anhang-weg" data-index="${weg}"
+    aria-label="${maskiere(a.name)} entfernen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
+  if (a.art === 'bild') {
+    return `<div class="anhang bild"><img src="${datenUrl(a)}" alt="${maskiere(a.name)}">${x}</div>`;
+  }
+  return `<div class="anhang pdf"><span class="pdf-zeichen" aria-hidden="true">PDF</span>
+    <span class="anhang-name">${maskiere(a.name)}</span>${x}</div>`;
+}
+
 function nachrichtHtml(n, index) {
   if (n.role === 'user') {
     const text = typeof n.content === 'string' ? n.content : textAus(n.content);
-    return `<div class="nachricht von-mir"><div class="blase">${maskiere(text)}</div></div>`;
+    const anhaenge = anhaengeAus(n.content);
+    return `<div class="nachricht von-mir">
+      ${anhaenge.length ? `<div class="anhaenge">${anhaenge.map((a) => anhangHtml(a)).join('')}</div>` : ''}
+      ${text.trim() ? `<div class="blase">${maskiere(text)}</div>` : ''}</div>`;
   }
   const text = textAus(n.content);
   return `
@@ -435,6 +501,7 @@ function zeichneGespraech({ ansEnde = false } = {}) {
     verlauf.innerHTML = leererZustand();
     verlauf.scrollTop = 0;
     zeichneSendeknopf();
+    zeichneModellknopf();
     return;
   }
   let html = g.nachrichten.map(nachrichtHtml).join('');
@@ -443,6 +510,7 @@ function zeichneGespraech({ ansEnde = false } = {}) {
   else if (ohneAntwort(g)) html += hinweisHtml({ text: 'Darauf ist keine Antwort angekommen.', nochmal: true });
   verlauf.innerHTML = `<div class="verlauf-in">${html}</div>`;
   zeichneSendeknopf();
+  zeichneModellknopf();
   if (bleibUnten) verlauf.scrollTop = verlauf.scrollHeight;
 }
 
@@ -460,6 +528,96 @@ function zeichneLaufendBald() {
     el.outerHTML = laufendHtml(lauf);
     if (bleibUnten) verlauf.scrollTop = verlauf.scrollHeight;
   });
+}
+
+/* ---------- Anhänge und Modellwahl im Eingabefeld ---------- */
+
+function zeigeAnhangFehler(text) {
+  const el = $('#anhang-fehler');
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+async function anhaengeDazu(dateien) {
+  zeigeAnhangFehler('');
+  for (const datei of dateien) {
+    if (zustand.anhaenge.length >= GRENZEN.anzahl) {
+      zeigeAnhangFehler(`Höchstens ${GRENZEN.anzahl} Anhänge pro Nachricht.`);
+      break;
+    }
+    try {
+      zustand.anhaenge.push(await anhangLesen(datei));
+    } catch (fehler) {
+      zeigeAnhangFehler(fehler instanceof AnhangFehler ? fehler.message : 'Die Datei ließ sich nicht lesen.');
+    }
+    zeichneAnhaenge();
+  }
+  if (!grob) $('#frage')?.focus();
+}
+
+function zeichneAnhaenge() {
+  const reihe = $('#anhang-reihe');
+  if (!reihe) return;
+  reihe.hidden = !zustand.anhaenge.length;
+  reihe.innerHTML = zustand.anhaenge.map((a, i) => anhangHtml(a, { weg: i })).join('');
+}
+
+/* Die Wahl gilt für das offene Gespräch ab der nächsten Frage und für neue
+ * Gespräche – wie bei Claude. (Ältere Gespräche ohne Wahl laufen weiter
+ * mit der Vorgabe.) */
+function aktuelleWahl() {
+  const k = zustand.aktuell?.kontext;
+  return {
+    modell: MODELLE[k?.modell] ? k.modell : zustand.modell,
+    aufwand: AUFWAENDE[k?.aufwand] ? k.aufwand : zustand.aufwand,
+  };
+}
+
+function zeichneModellknopf() {
+  const knopf = $('#knopf-modell');
+  if (!knopf) return;
+  const { modell, aufwand } = aktuelleWahl();
+  knopf.innerHTML = `${maskiere(MODELLE[modell].kurz)}${aufwand === 'medium' ? '' : ` · ${maskiere(AUFWAENDE[aufwand].name)}`}
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+}
+
+function zeichneModellmenue(offen) {
+  const menue = $('#modellmenue');
+  const knopf = $('#knopf-modell');
+  if (!menue || !knopf) return;
+  menue.hidden = !offen;
+  knopf.setAttribute('aria-expanded', String(offen));
+  if (!offen) return;
+  const { modell, aufwand } = aktuelleWahl();
+  menue.innerHTML = `
+    <p class="menue-titel">Modell</p>
+    ${Object.entries(MODELLE).map(([k, m]) => `
+      <button type="button" role="menuitemradio" aria-checked="${k === modell}" class="menue-punkt${k === modell ? ' an' : ''}"
+        data-act="waehle-modell" data-wert="${k}">
+        <span class="menue-name">${maskiere(m.kurz)}</span>
+        <span class="menue-text">${maskiere(m.zeile)}</span>
+      </button>`).join('')}
+    <p class="menue-titel">Aufwand</p>
+    <div class="menue-aufwand">${Object.entries(AUFWAENDE).map(([k, a]) => `
+      <button type="button" role="menuitemradio" aria-checked="${k === aufwand}" class="chip${k === aufwand ? ' an' : ''}"
+        data-act="waehle-aufwand" data-wert="${k}" title="${maskiere(a.text)}">${maskiere(a.name.replace(/ \(.*\)$/, ''))}</button>`).join('')}
+    </div>`;
+}
+
+async function waehle(art, wert) {
+  const id = nutzerId();
+  if (art === 'modell' && MODELLE[wert]) zustand.modell = wert;
+  if (art === 'aufwand' && AUFWAENDE[wert]) zustand.aufwand = wert;
+  await speicher.setzeEinstellung(id, art, art === 'modell' ? zustand.modell : zustand.aufwand);
+  const g = zustand.aktuell;
+  if (g?.nachrichten.length) {
+    // Gilt im offenen Gespräch ab der nächsten Frage
+    g.kontext = { ...g.kontext, [art]: art === 'modell' ? zustand.modell : zustand.aufwand };
+    await merke(g);
+  }
+  zeichneModellknopf();
+  zeichneModellmenue(true);
 }
 
 function zeichneSendeknopf() {
@@ -495,7 +653,7 @@ async function merke(g) {
   zeichneListe();
 }
 
-async function senden(text) {
+async function senden(text, anhaenge = []) {
   let g = zustand.aktuell;
   if (!g) {
     g = neuesGespraech();
@@ -503,8 +661,8 @@ async function senden(text) {
   }
   if (zustand.laeufe.has(g.id)) return;
   if (zustand.hinweis?.id === g.id) zustand.hinweis = null;
-  g.nachrichten.push({ role: 'user', content: text });
-  if (!g.titel) g.titel = titelAus(text);
+  g.nachrichten.push({ role: 'user', content: inhaltMit(text, anhaenge) });
+  if (!g.titel) g.titel = titelAus(text, anhaenge);
   await merke(g);
   await antwortHolen(g);
 }
@@ -743,6 +901,7 @@ async function speichereWahl(feld) {
     await speicher.setzeEinstellung(id, 'aufwand', feld.value);
     $('#wahl-aufwand-text').textContent = AUFWAENDE[feld.value].text;
   }
+  zeichneModellknopf();
 }
 
 async function speichereUeberMich() {
@@ -766,8 +925,20 @@ app.addEventListener('change', (e) => {
 
 app.addEventListener('click', async (e) => {
   const ziel = e.target.closest('[data-act]');
+  // Ein Klick irgendwo anders schließt die Modellwahl
+  if (!e.target.closest('.wahl-halter')) zeichneModellmenue(false);
   if (!ziel) return;
   const akt = ziel.dataset.act;
+
+  if (akt === 'anhang') $('#datei')?.click();
+  if (akt === 'anhang-weg') {
+    zustand.anhaenge.splice(Number(ziel.dataset.index), 1);
+    zeichneAnhaenge();
+    zeigeAnhangFehler('');
+  }
+  if (akt === 'modellmenue') zeichneModellmenue($('#modellmenue')?.hidden);
+  if (akt === 'waehle-modell') await waehle('modell', ziel.dataset.wert);
+  if (akt === 'waehle-aufwand') await waehle('aufwand', ziel.dataset.wert);
 
   if (akt === 'leiste') leiste(true);
   if (akt === 'leiste-zu') leiste(false);
@@ -854,7 +1025,10 @@ app.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') leiste(false);
+  if (e.key === 'Escape') {
+    leiste(false);
+    zeichneModellmenue(false);
+  }
 });
 
 /* ---------- Start ---------- */

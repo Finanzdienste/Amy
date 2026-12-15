@@ -139,3 +139,19 @@ test('die Funktion rechnet mit denselben Preisen wie die App', async () => {
   const funktion = await readFile(new URL('../supabase/functions/amy-chat/kosten.js', import.meta.url), 'utf8');
   assert.equal(funktion, app, 'supabase/functions/amy-chat/kosten.js ist eine Kopie von js/kosten.js');
 });
+
+test('Anhänge: Blöcke für die API und zurück zum Anzeigen', async () => {
+  const { inhaltMit, anhaengeAus } = await import('../js/anhaenge.js');
+  const bild = { art: 'bild', name: 'a.png', medienTyp: 'image/jpeg', daten: 'QUJD' };
+  const pdf = { art: 'pdf', name: 'b.pdf', medienTyp: 'application/pdf', daten: 'REVG' };
+  assert.equal(inhaltMit('nur Text'), 'nur Text');
+  const inhalt = inhaltMit('Und?', [bild, pdf]);
+  assert.deepEqual(inhalt, [
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } },
+    { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'REVG' }, title: 'b.pdf' },
+    { type: 'text', text: 'Und?' },
+  ]);
+  assert.equal(inhaltMit('  ', [pdf]).length, 1, 'ohne Text kein leerer Textblock');
+  assert.deepEqual(anhaengeAus(inhalt).map((a) => [a.art, a.name]), [['bild', 'Foto'], ['pdf', 'b.pdf']]);
+  assert.deepEqual(anhaengeAus('Text'), []);
+});

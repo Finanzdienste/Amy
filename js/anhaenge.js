@@ -1,0 +1,100 @@
+/*
+ * Anhänge: Fotos und PDFs, die mit einer Nachricht an Claude gehen.
+ *
+ * Fotos werden vor dem Senden verkleinert (längste Seite höchstens 1568
+ * Pixel, so viel nutzt Claude ohnehin) und als JPEG verschickt. Das spart
+ * Zeit und Geld: ein Foto kostet dann etwa 1 600 Tokens. PDFs gehen so, wie
+ * sie sind; Claude liest Text und Bilder darin.
+ *
+ * Die Anhänge stehen in der Nachricht selbst, als Blöcke, wie die API sie
+ * nimmt (image, document), und liegen mit dem Gespräch auf dem Gerät. Bei
+ * jeder weiteren Frage im Gespräch gehen sie wieder mit; der Zwischenspeicher
+ * bei Anthropic macht das günstig.
+ */
+
+export const GRENZEN = {
+  bildSeite: 1568,
+  bildQualitaet: 0.85,
+  pdfBytes: 10 * 1024 * 1024,
+  anzahl: 10,
+};
+
+export class AnhangFehler extends Error {}
+
+function alsBase64(blob) {
+  return new Promise((gut, schlecht) => {
+    const leser = new FileReader();
+    leser.onload = () => gut(String(leser.result).replace(/^data:[^,]*,/, ''));
+    leser.onerror = () => schlecht(new AnhangFehler('Die Datei ließ sich nicht lesen.'));
+    leser.readAsDataURL(blob);
+  });
+}
+
+async function bildLesen(datei) {
+  let bild;
+  try {
+    bild = await createImageBitmap(datei, { imageOrientation: 'from-image' });
+  } catch {
+    throw new AnhangFehler(`„${datei.name}“ ist kein Bild, das sich öffnen lässt.`);
+  }
+  const faktor = Math.min(1, GRENZEN.bildSeite / Math.max(bild.width, bild.height));
+  const breite = Math.max(1, Math.round(bild.width * faktor));
+  const hoehe = Math.max(1, Math.round(bild.height * faktor));
+  const leinwand = document.createElement('canvas');
+  leinwand.width = breite;
+  leinwand.height = hoehe;
+  const ctx = leinwand.getContext('2d');
+  // Durchsichtiges (PNG) bekommt einen weißen Grund, sonst wird es in JPEG schwarz
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, breite, hoehe);
+  ctx.drawImage(bild, 0, 0, breite, hoehe);
+  bild.close?.();
+  const blob = await new Promise((gut) => leinwand.toBlob(gut, 'image/jpeg', GRENZEN.bildQualitaet));
+  if (!blob) throw new AnhangFehler(`„${datei.name}“ ließ sich nicht verkleinern.`);
+  return { art: 'bild', name: datei.name || 'Foto', medienTyp: 'image/jpeg', daten: await alsBase64(blob) };
+}
+
+async function pdfLesen(datei) {
+  if (datei.size > GRENZEN.pdfBytes) {
+    throw new AnhangFehler(`„${datei.name}“ ist zu groß (höchstens ${GRENZEN.pdfBytes / 1024 / 1024} MB).`);
+  }
+  return { art: 'pdf', name: datei.name || 'Dokument.pdf', medienTyp: 'application/pdf', daten: await alsBase64(datei) };
+}
+
+export function istPdf(datei) {
+  return datei.type === 'application/pdf' || /\.pdf$/i.test(datei.name || '');
+}
+
+/* Eine Datei aus der Auswahl, vom Einfügen oder vom Hineinziehen. */
+export async function anhangLesen(datei) {
+  if (istPdf(datei)) return pdfLesen(datei);
+  if (/^image\//.test(datei.type) || /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(datei.name || '')) return bildLesen(datei);
+  throw new AnhangFehler(`„${datei.name}“: Es gehen nur Fotos und PDFs.`);
+}
+
+/* Der Inhalt einer Nachricht: erst die Anhänge, dann der Text (so empfiehlt
+ * es Anthropic). Ohne Anhänge bleibt es ein einfacher Text. */
+export function inhaltMit(text, anhaenge = []) {
+  if (!anhaenge.length) return text;
+  const bloecke = anhaenge.map((a) => (a.art === 'pdf'
+    ? { type: 'document', source: { type: 'base64', media_type: a.medienTyp, data: a.daten }, title: a.name }
+    : { type: 'image', source: { type: 'base64', media_type: a.medienTyp, data: a.daten } }));
+  if (text.trim()) bloecke.push({ type: 'text', text });
+  return bloecke;
+}
+
+/* Die Anhänge einer gespeicherten Nachricht, zum Anzeigen. */
+export function anhaengeAus(inhalt) {
+  if (!Array.isArray(inhalt)) return [];
+  return inhalt.flatMap((b) => {
+    if (b?.type === 'image' && b.source?.type === 'base64') {
+      return [{ art: 'bild', name: 'Foto', medienTyp: b.source.media_type, daten: b.source.data }];
+    }
+    if (b?.type === 'document' && b.source?.type === 'base64') {
+      return [{ art: 'pdf', name: b.title || 'Dokument.pdf', medienTyp: b.source.media_type, daten: b.source.data }];
+    }
+    return [];
+  });
+}
+
+export const datenUrl = (a) => `data:${a.medienTyp};base64,${a.daten}`;

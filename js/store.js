@@ -10,10 +10,13 @@
  *   titel       Anfang der ersten Frage
  *   erstellt,   Zeitpunkte in Millisekunden
  *   geaendert
- *   kontext     „Über mich“ und Datum, festgehalten beim Anlegen. Bleibt
- *               danach unverändert, damit Claudes Systemtext im ganzen
- *               Gespräch derselbe ist.
- *   nachrichten die Nachrichten genau so, wie sie an die API gehen. Antworten
+ *   kontext     „Über mich“, Datum, Modell und Aufwand, festgehalten beim
+ *               Anlegen, damit Claudes Systemtext im ganzen Gespräch derselbe
+ *               ist. Nur Modell und Aufwand lassen sich im Gespräch umstellen
+ *               (Modellwahl im Eingabefeld, wie bei Claude); das kostet dann
+ *               einmal den Zwischenspeicher.
+ *   nachrichten die Nachrichten genau so, wie sie an die API gehen, Fotos
+ *               und PDFs als Blöcke darin (anhaenge.js). Antworten
  *               werden mit allen Blöcken gespeichert, wie sie kommen, und nie
  *               nachträglich verändert.
  *   verbrauch   [{ zeit, usd }] je Antwort
