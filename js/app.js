@@ -21,7 +21,7 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '13';
+export const FASSUNG = '14';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -297,6 +297,7 @@ async function zeigeApp() {
     speicher.holeEinstellung(id, 'websuche'),
   ]);
   zustand.websuche = websuche !== false;
+  zustand.ultracode = (await speicher.holeEinstellung(id, 'ultracode')) === true;
   zustand.gedaechtnisAn = (await speicher.holeEinstellung(id, 'gedaechtnisAn')) !== false;
   zustand.projekte = (await speicher.holeEinstellung(id, 'projekte')) || [];
   zustand.ansicht = null;
@@ -628,6 +629,11 @@ function werkzeugNotizen(inhalt) {
       const vergessen = b.input?.aktion === 'vergessen';
       return `<p class="berater-hinweis gemerkt">${vergessen ? 'Vergessen' : 'Gemerkt'}: ${maskiere(String(b.input?.text || ''))}</p>`;
     }
+    if (b.name === 'helfer') {
+      const auftraege = Array.isArray(b.input?.auftraege) ? b.input.auftraege : [];
+      return `<details class="helfer-hinweis"><summary>Ultracode: mit ${auftraege.length} Helfern gearbeitet</summary>
+        <ul>${auftraege.map((a) => `<li>${maskiere(String(a?.titel || ''))}</li>`).join('')}</ul></details>`;
+    }
     if (b.name === 'artefakt') {
       const a = artefakteIn(nachrichten).find((x) => x.index === nachrichten.findIndex((m) => m.content === inhalt) && x.nr === nr);
       return a ? karteHtml(a) : '';
@@ -695,7 +701,8 @@ function laufHier() {
 }
 
 function laufendHtml(l) {
-  const zustandText = l.werkzeug === 'artefakt' ? 'erstellt ein Artefakt'
+  const zustandText = l.helfer ? `arbeitet mit ${l.helfer} Helfern${l.helferFertig ? ` (${l.helferFertig} fertig)` : ''}`
+    : l.werkzeug === 'artefakt' ? 'erstellt ein Artefakt'
     : l.werkzeug === 'sucht' ? 'sucht im Netz'
     : l.werkzeug === 'liest' ? 'liest eine Seite'
       : l.berater ? 'fragt Fable um Rat' : l.denkt ? 'denkt nach' : 'liest';
@@ -908,6 +915,7 @@ function aktuelleWahl() {
     aufwand: AUFWAENDE[k?.aufwand] ? k.aufwand : zustand.aufwand,
     // Ältere Gespräche ohne Angabe: Websuche an, wie in der Funktion
     websuche: k ? k.websuche !== false : zustand.websuche,
+    ultracode: k ? k.ultracode === true : zustand.ultracode,
   };
 }
 
@@ -949,20 +957,35 @@ function zeichneModellmenue(offen) {
   menue.hidden = !offen;
   knopf.setAttribute('aria-expanded', String(offen));
   if (!offen) return;
-  const { modell, aufwand } = aktuelleWahl();
+  const { modell, aufwand, ultracode } = aktuelleWahl();
+  const kurzName = (a) => a.name.replace(/ \(.*\)$/, '');
+  // Wie bei Claude: eine Liste mit Haken, darunter Aufwand (aufklappbar) und Ultracode
   menue.innerHTML = `
-    <p class="menue-titel">Modell</p>
+    <div class="menue-griff" aria-hidden="true"></div>
     ${Object.entries(MODELLE).map(([k, m]) => `
-      <button type="button" role="menuitemradio" aria-checked="${k === modell}" class="menue-punkt${k === modell ? ' an' : ''}"
+      <button type="button" role="menuitemradio" aria-checked="${k === modell}" class="menue-punkt mit-haken${k === modell ? ' an' : ''}"
         data-act="waehle-modell" data-wert="${k}">
         <span class="menue-name">${maskiere(m.kurz)}</span>
         <span class="menue-text">${maskiere(m.zeile)}</span>
+        ${k === modell ? '<svg class="haken" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : ''}
       </button>`).join('')}
-    <p class="menue-titel">Aufwand</p>
-    <div class="menue-aufwand">${Object.entries(AUFWAENDE).map(([k, a]) => `
-      <button type="button" role="menuitemradio" aria-checked="${k === aufwand}" class="chip${k === aufwand ? ' an' : ''}"
-        data-act="waehle-aufwand" data-wert="${k}" title="${maskiere(a.text)}">${maskiere(a.name.replace(/ \(.*\)$/, ''))}</button>`).join('')}
-    </div>`;
+    <hr class="menue-strich">
+    <button type="button" class="menue-zeile" data-act="aufwand-umschalten" aria-expanded="${Boolean(zustand.aufwandOffen)}">
+      Aufwand <span class="menue-wert">${maskiere(kurzName(AUFWAENDE[aufwand]))}</span>
+      <svg class="pfeil${zustand.aufwandOffen ? ' offen' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+    </button>
+    ${zustand.aufwandOffen ? `<div class="menue-unter">${Object.entries(AUFWAENDE).map(([k, a]) => `
+      <button type="button" role="menuitemradio" aria-checked="${k === aufwand}" class="menue-punkt mit-haken${k === aufwand ? ' an' : ''}"
+        data-act="waehle-aufwand" data-wert="${k}">
+        <span class="menue-name">${maskiere(kurzName(a))}</span>
+        <span class="menue-text">${maskiere(a.text)}</span>
+        ${k === aufwand ? '<svg class="haken" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : ''}
+      </button>`).join('')}</div>` : ''}
+    <button type="button" role="menuitemcheckbox" aria-checked="${ultracode}" class="menue-zeile mit-text" data-act="ultracode-umschalten">
+      <span class="menue-zeile-text"><span>Ultracode</span>
+        <span class="menue-text">Große Aufgaben teilt Claude auf mehrere Helfer auf, die gleichzeitig arbeiten. Gründlicher, aber langsamer und deutlich teurer.</span></span>
+      <span class="schalter${ultracode ? ' an' : ''}" aria-hidden="true"><span></span></span>
+    </button>`;
 }
 
 async function waehle(art, wert) {
@@ -970,7 +993,8 @@ async function waehle(art, wert) {
   if (art === 'modell' && MODELLE[wert]) zustand.modell = wert;
   if (art === 'aufwand' && AUFWAENDE[wert]) zustand.aufwand = wert;
   if (art === 'websuche') zustand.websuche = Boolean(wert);
-  const neu = { modell: zustand.modell, aufwand: zustand.aufwand, websuche: zustand.websuche }[art];
+  if (art === 'ultracode') zustand.ultracode = Boolean(wert);
+  const neu = { modell: zustand.modell, aufwand: zustand.aufwand, websuche: zustand.websuche, ultracode: zustand.ultracode }[art];
   await speicher.setzeEinstellung(id, art, neu);
   const g = zustand.aktuell;
   if (g?.nachrichten.length) {
@@ -1007,6 +1031,7 @@ function neuesGespraech() {
     kontext: {
       ueberMich: zustand.ueberMich, datum: heute(), modell: zustand.modell, aufwand: zustand.aufwand,
       websuche: zustand.websuche,
+      ultracode: zustand.ultracode,
       // Wie bei Claude: Was es sich gemerkt hat, weiß es in jedem neuen Gespräch
       gedaechtnisAn: zustand.gedaechtnisAn,
       gedaechtnis: zustand.gedaechtnisAn ? (zustand.erinnerungen || []).map((e) => e.text) : [],
@@ -1075,6 +1100,9 @@ async function antwortHolen(g) {
           if (e.t === 'denkt') lauf.denkt = true;
           if (e.t === 'gedanke') lauf.gedanken = (lauf.gedanken || '') + e.d;
           if (e.t === 'berater') lauf.berater = true;
+          if (e.t === 'helfer') Object.assign(lauf, { helfer: e.n, helferFertig: 0 });
+          if (e.t === 'helfer-fertig') lauf.helferFertig = (lauf.helferFertig || 0) + 1;
+          if (e.t === 'text') lauf.helfer = 0;
           if (e.t === 'sucht' || e.t === 'liest' || e.t === 'artefakt') lauf.werkzeug = e.t;
           if (e.t === 'gemerkt' || e.t === 'vergessen') {
             lauf.werkzeug = null;
@@ -1441,6 +1469,11 @@ app.addEventListener('click', async (e) => {
   if (akt === 'websuche-umschalten') await waehle('websuche', !aktuelleWahl().websuche);
   if (akt === 'waehle-modell') await waehle('modell', ziel.dataset.wert);
   if (akt === 'waehle-aufwand') await waehle('aufwand', ziel.dataset.wert);
+  if (akt === 'ultracode-umschalten') await waehle('ultracode', !aktuelleWahl().ultracode);
+  if (akt === 'aufwand-umschalten') {
+    zustand.aufwandOffen = !zustand.aufwandOffen;
+    zeichneModellmenue(true);
+  }
 
   if (akt === 'vergiss') await ladeGedaechtnis({ art: 'gedaechtnis-vergessen', id: Number(ziel.dataset.id) });
   if (akt === 'alles-vergessen' && confirm('Alles vergessen, was sich Claude gemerkt hat?')) {

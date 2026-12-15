@@ -518,6 +518,7 @@ test('Modellwahl im Eingabefeld: gilt im offenen Gespräch ab der nächsten Frag
   await seite.click('#knopf-modell');
   await seite.waitForSelector('#modellmenue:not([hidden])');
   await seite.click('#modellmenue [data-wert=claude-sonnet-5-5]');
+  await seite.click('#modellmenue [data-act=aufwand-umschalten]');
   await seite.click('#modellmenue [data-wert=high]');
   await seite.waitForSelector('#knopf-modell:has-text("Sonnet 5.5 · Hoch")');
   // Ein Klick daneben schließt das Menü
@@ -635,6 +636,29 @@ test('Gedanken: Claudes Zusammenfassung zum Aufklappen, auch nach dem Neuladen',
   await seite.waitForSelector('.eintrag');
   await seite.click('.eintrag-knopf');
   await seite.waitForSelector('.von-claude details.gedanken');
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Ultracode: Schalter im Modellmenü, Hinweis mit den Helfern unter der Antwort', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'amy@test.de', 'geheim-amy');
+  await seite.click('#knopf-modell');
+  // Wie bei Claude: Haken am gewählten Modell, Aufwand zum Aufklappen
+  await seite.waitForSelector('#modellmenue .menue-punkt.an .haken');
+  assert.equal(await seite.locator('#modellmenue [data-act=waehle-aufwand]').count(), 0);
+  await seite.click('#modellmenue [data-act=aufwand-umschalten]');
+  await seite.click('#modellmenue [data-act=waehle-aufwand][data-wert=high]');
+  await seite.waitForSelector('#modellmenue .menue-wert:has-text("Hoch")');
+  await seite.click('#modellmenue [data-act=ultracode-umschalten]');
+  await seite.waitForSelector('#modellmenue [data-act=ultracode-umschalten][aria-checked=true]');
+  await seite.click('#frage');
+  await frage(seite, 'Vergleiche Äpfel und Birnen');
+  await warteAufAntwort(seite);
+  await seite.waitForSelector('.helfer-hinweis summary:has-text("mit 2 Helfern")');
+  const haupt = attrappe.anfragen.filter((a) => !/Helfer in einem Team/.test(a.koerper.system)).at(-1).koerper;
+  assert.ok(haupt.tools.some((t) => t.name === 'helfer'));
+  assert.equal(haupt.output_config.effort, 'high');
   assert.deepEqual(fehler, []);
   await kontext.close();
 });
@@ -896,7 +920,7 @@ test('Einführung am Rechner: ohne Home-Bildschirm-Seite', async () => {
 });
 
 test('Menüs passen auch am Handy mit großer Schrift ganz auf den Bildschirm', async () => {
-  const { seite, kontext, fehler } = await neueSeite({ viewport: { width: 360, height: 700 }, hasTouch: true, isMobile: true });
+  const { seite, kontext, fehler } = await neueSeite({ viewport: { width: 360, height: 700 }, hasTouch: true, isMobile: true, colorScheme: 'dark' });
   await seite.addStyleTag({ content: 'html { font-size: 22px !important; }' });
   await melde(seite, 'amy@test.de', 'geheim-amy');
   assert.ok(await seite.evaluate(() => document.documentElement.scrollWidth) <= 360, 'Seite breiter als der Bildschirm');
@@ -905,9 +929,11 @@ test('Menüs passen auch am Handy mit großer Schrift ganz auf den Bildschirm', 
     const menue = knopf === '#knopf-modell' ? '#modellmenue' : '#plusmenue';
     await seite.waitForSelector(`${menue}:not([hidden])`);
     const r = await seite.$eval(menue, (m) => m.getBoundingClientRect().toJSON());
-    assert.ok(r.left >= 0 && r.right <= 360 && r.top >= 0, `${menue}: ${JSON.stringify(r)}`);
+    assert.ok(r.left >= 0 && r.right <= 360 && r.top >= 0 && r.bottom <= 700, `${menue}: ${JSON.stringify(r)}`);
     if (process.env.BILD) await seite.screenshot({ path: `${process.env.BILD}/${menue.slice(1)}.png` });
-    await seite.click(knopf);
+    // Am Handy liegt das Modellmenü als Blatt über allem; ein Tipp daneben schließt es
+    await seite.mouse.click(180, 30);
+    await seite.waitForSelector(`${menue}[hidden]`, { state: 'attached' });
   }
   assert.deepEqual(fehler, []);
   await kontext.close();

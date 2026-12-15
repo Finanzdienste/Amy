@@ -46,8 +46,15 @@ Console, nicht über ein Claude-Abo.
   dem Senden verkleinert (längste Seite 1568 Pixel, JPEG), PDFs gehen bis
   10 MB so, wie sie sind (`js/anhaenge.js`). Sie liegen als `image`- und
   `document`-Blöcke in der Nachricht und mit dem Gespräch auf dem Gerät.
-- **Modellwahl im Eingabefeld**, wie bei Claude: Modell und Aufwand gelten
-  im offenen Gespräch ab der nächsten Frage und für neue Gespräche.
+- **Modellwahl im Eingabefeld**, wie bei Claude: eine Liste mit Haken (am
+  Handy als Blatt von unten), darunter Aufwand zum Aufklappen und der
+  Schalter Ultracode. Alles gilt im offenen Gespräch ab der nächsten Frage
+  und für neue Gespräche.
+- **Ultracode:** Claude bekommt das Werkzeug `helfer` und kann große Aufgaben
+  auf bis zu 5 Helfer verteilen. Jeder Helfer ist eine eigene Anfrage an
+  dasselbe Modell (mit Websuche, wenn sie an ist); die Funktion lässt sie
+  gleichzeitig laufen und gibt Claude die Ergebnisse zum Zusammenfügen.
+  Gründlicher, aber langsamer und ein Vielfaches teurer; Vorgabe aus.
 - **Markdown:** Überschriften, Listen, Tabellen, Code und Links werden
   ordentlich dargestellt.
 - **Verbrauch:** Unter „Über mich & Einstellungen“ steht, was die Antworten
