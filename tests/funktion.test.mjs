@@ -105,7 +105,7 @@ test('ungültige Anfragen: 400', async () => {
   assert.equal(falscheRolle.status, 400);
 });
 
-test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes fällt auf die Vorgabe', async () => {
+test('Modell und Aufwand aus dem Gespräch: kein Advisor mehr, weitere Modelle ohne Ultracode, Unbekanntes fällt auf die Vorgabe', async () => {
   const mit = (kontext) => post(funktion.url, { token: `tok-${AMY}`, koerper: { kontext, nachrichten: [{ role: 'user', content: 'Hallo' }] } });
   await ereignisse(await mit({ datum: 'x', modell: 'claude-fable-5-2', aufwand: 'max' }));
   const fable = attrappe.anfragen.at(-1).koerper;
@@ -120,9 +120,20 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   const vorgabe = attrappe.anfragen.at(-1).koerper;
   assert.equal(vorgabe.model, 'claude-opus-5-5');
   assert.deepEqual(vorgabe.output_config, { effort: 'medium' });
-  assert.equal(vorgabe.tools[0].type, 'advisor_20260301');
+  assert.ok(!vorgabe.tools.some((t) => t.type === 'advisor_20260301'));
+  assert.doesNotMatch(vorgabe.system[0].text, /advisor/);
+  // Weitere Modelle: Opus 5 ohne Ultracode, auch wenn es angeschaltet ist
+  await ereignisse(await mit({ datum: 'x', modell: 'claude-opus-5', ultracode: true }));
+  const alt = attrappe.anfragen.at(-1).koerper;
+  assert.equal(alt.model, 'claude-opus-5');
+  assert.ok(!alt.tools.some((t) => t.name === 'helfer'));
+  assert.doesNotMatch(alt.system[0].text, /Ultracode/);
+  for (const m of ['claude-sonnet-5', 'claude-opus-4-8']) {
+    await ereignisse(await mit({ datum: 'x', modell: m }));
+    assert.equal(attrappe.anfragen.at(-1).koerper.model, m);
+  }
 
-  // Opus allein, Sonnet mit Berater, Haiku ohne
+  // Der alte Name „Opus allein“ ist Opus 5.5; Sonnet und Haiku ohne Advisor
   await ereignisse(await mit({ datum: 'x', modell: 'claude-opus-5-5-allein', aufwand: 'high' }));
   const allein = attrappe.anfragen.at(-1).koerper;
   assert.equal(allein.model, 'claude-opus-5-5');
@@ -131,7 +142,7 @@ test('Modell und Aufwand aus dem Gespräch: Fable 5.2 ohne Berater, Unbekanntes 
   await ereignisse(await mit({ datum: 'x', modell: 'claude-sonnet-5-5', aufwand: 'low' }));
   const sonnet = attrappe.anfragen.at(-1).koerper;
   assert.equal(sonnet.model, 'claude-sonnet-5-5');
-  assert.equal(sonnet.tools[0].model, 'claude-fable-5-2');
+  assert.equal(sonnet.tools[0].name, 'web_search');
   assert.deepEqual(sonnet.output_config, { effort: 'low' });
   await ereignisse(await mit({ datum: 'x', modell: 'claude-haiku-5-5' }));
   const haiku = attrappe.anfragen.at(-1).koerper;
@@ -176,16 +187,13 @@ test('eine Frage: was an die API geht und was zurückkommt', async () => {
   assert.match(betas, /thinking-binding-controls-2026-08-01/);
   assert.match(betas, /advisor-tool-2026-03-01/);
   const k = gesendet.koerper;
-  assert.deepEqual(k.tools.slice(0, 3), [{
-    type: 'advisor_20260301', name: 'advisor', model: 'claude-fable-5-2',
-    caching: { type: 'ephemeral', ttl: '5m' },
-  }, { type: 'web_search_20260318', name: 'web_search' }, { type: 'web_fetch_20260318', name: 'web_fetch' }]);
-  assert.deepEqual(k.tools[3], { type: 'code_execution_20260521', name: 'code_execution' });
-  assert.deepEqual(k.tools.slice(4).map((t) => [t.name, t.strict]), [['erinnerung', true], ['artefakt', true]]);
+  assert.deepEqual(k.tools.slice(0, 2), [{ type: 'web_search_20260318', name: 'web_search' }, { type: 'web_fetch_20260318', name: 'web_fetch' }]);
+  assert.deepEqual(k.tools[2], { type: 'code_execution_20260521', name: 'code_execution' });
+  assert.deepEqual(k.tools.slice(3).map((t) => [t.name, t.strict]), [['erinnerung', true], ['artefakt', true]]);
   assert.match(k.system[0].text, /code_execution/);
   assert.equal(k.container, undefined);
   assert.equal(k.tool_choice, undefined);
-  assert.match(k.system[0].text, /Werkzeug advisor/);
+  assert.doesNotMatch(k.system[0].text, /advisor/);
   assert.equal(k.model, 'claude-opus-5-5');
   assert.equal(k.stream, true);
   assert.equal(k.max_tokens, 64000);
@@ -199,8 +207,10 @@ test('eine Frage: was an die API geht und was zurückkommt', async () => {
   assert.deepEqual(k.messages, [{ role: 'user', content: 'Wie spät ist es?' }]);
 });
 
-test('Berater: Hinweis im Strom, Rat landet unverändert in der Antwort', async () => {
+test('Advisor in älteren Gesprächen: Hinweis im Strom, Rat landet unverändert in der Antwort, Werkzeug bleibt', async () => {
+  // Die Attrappe antwortet auf „Berater“ wie früher mit dem Advisor, auch ohne Werkzeug
   const antwort = await post(funktion.url, { token: `tok-${AMY}`, koerper: frageAn('Frag mal den Berater') });
+  assert.ok(!attrappe.anfragen.at(-1).koerper.tools.some((t) => t.name === 'advisor'));
   const liste = await ereignisse(antwort);
   assert.ok(liste.some((e) => e.t === 'berater'));
   const fertig = liste.at(-1);
@@ -208,6 +218,14 @@ test('Berater: Hinweis im Strom, Rat landet unverändert in der Antwort', async 
   assert.deepEqual(fertig.inhalt.map((b) => b.type), ['thinking', 'server_tool_use', 'advisor_tool_result', 'text']);
   assert.deepEqual(fertig.inhalt[2].content, { type: 'advisor_redacted_result', encrypted_content: fertig.inhalt[2].content.encrypted_content, stop_reason: 'end_turn' });
   assert.equal(fertig.nutzung.iterations.at(-1).type, 'advisor_message');
+  // Steht der Advisor schon im Gespräch, geht sein Werkzeug weiter mit
+  await ereignisse(await post(funktion.url, {
+    token: `tok-${AMY}`,
+    koerper: { kontext: {}, nachrichten: [{ role: 'user', content: 'Frag mal den Berater' }, { role: 'assistant', content: fertig.inhalt }, { role: 'user', content: 'Danke' }] },
+  }));
+  const k = attrappe.anfragen.at(-1).koerper;
+  assert.equal(k.tools[0].type, 'advisor_20260301');
+  assert.match(k.system[0].text, /Werkzeug advisor/);
 });
 
 test('pause_turn: die Funktion setzt fort und gibt eine Antwort zurück', async () => {

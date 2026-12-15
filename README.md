@@ -168,17 +168,15 @@ Einige Einzelheiten haben Gründe, die man dem Code nicht ansieht:
 - **Ausweichmodell.** Lehnt Opus eine Anfrage aus Sicherheitsgründen ab,
   beantwortet ein anderes Claude-Modell sie im selben Aufruf
   (`fallbacks: "default"`), statt dass die Antwort leer bleibt.
-- **Berater.** Opus kann bei schwierigen Fragen Claude Fable 5.2 um Rat
-  fragen (Advisor-Werkzeug), so oft es will, ohne Grenze. Wann, entscheidet
-  Opus selbst; der Systemtext sagt nur, wofür sich das lohnt. Den Rat liefert
-  die API verschlüsselt, er geht wie alles andere unverändert ins Gespräch
-  zurück. Das Werkzeug ist in jedem Gespräch gleich und darf sich nicht
-  ändern (sonst verliert Claude frühere Denkschritte). Während Opus fragt,
-  zeigt die App „fragt Fable um Rat“. Pausiert eine Antwort dabei
-  (`pause_turn`), setzt die Funktion sie selbst fort.
-- **Modell und Aufwand wählbar.** Unter „Über mich & Einstellungen“: Opus 5.5
-  mit Advisor (Vorgabe), Opus 5.5 ohne Advisor, Sonnet 5.5 mit Advisor, Haiku 5.5
-  oder Fable 5.2; Aufwand von „Niedrig“ bis „Maximal“ (Vorgabe „Mittel“). Die
+- **Kein Advisor mehr.** Wie in der Claude-App antwortet jedes Modell
+  allein. Gespräche, in denen Opus früher Fable 5.2 um Rat gefragt hat
+  (Advisor-Werkzeug), behalten das Werkzeug, damit der verschlüsselte Rat
+  gültig bleibt; dort zeigt die App weiter „Hat Fable 5.2 um Rat gefragt“.
+- **Modell und Aufwand wählbar.** Das Menü unter dem Eingabefeld sieht aus wie
+  in der Claude-App: Opus 5.5 (Vorgabe), Fable 5.2, Sonnet 5.5 und Haiku 5.5
+  mit Claudes Beschreibungen, darunter Aufwand, Ultracode („Bei älteren
+  Modellen nicht verfügbar“) und „Weitere Modelle“ (Opus 5, Sonnet 5,
+  Opus 4.8). Dasselbe steht unter „Über mich & Einstellungen“; Aufwand von „Niedrig“ bis „Maximal“ (Vorgabe „Mittel“). Die
   Wahl wird mit dem Gespräch festgehalten wie „Über mich“ und gilt ab dem
   nächsten neuen Gespräch. Die Funktion prüft beides gegen eine feste Liste.
 - **API-Guthaben in Prozent.** Unten in der Gesprächsliste und in den
@@ -230,13 +228,9 @@ Antwort liegt bei 1 bis 3 Cent, ein Gespräch mit zehn Nachrichten bei 20 bis
 40 Cent. Lange Gespräche werden teurer, weil jedes Mal der ganze Verlauf
 mitgeht; der Zwischenspeicher dämpft das.
 
-Fragt Opus den Berater, kommt Fable 5.2 dazu: 8 $ pro Million Eingabe-Tokens
-und 40 $ pro Million Ausgabe-Tokens, also doppelt so viel wie Opus. Bezahlt
-wird das nur bei Fragen, bei denen Opus wirklich fragt. Die Schätzung unter
-„Verbrauch“ rechnet Fables Anteil mit Fables Preisen.
-
 Sonnet 5.5 kostet die Hälfte von Opus (2 $ / 10 $), Haiku 5.5 fast nichts
-(0,10 $ / 0,50 $). Fable 5.2 selbst kostet doppelt so viel wie Opus.
+(0,10 $ / 0,50 $). Fable 5.2 kostet doppelt so viel wie Opus (8 $ / 40 $).
+Opus 5 und Opus 4.8 kosten 5 $ / 25 $, Sonnet 5 2 $ / 10 $.
 
 Das monatliche API-Guthaben aus dem Abo verfällt am Ende jedes
 Abrechnungszeitraums. Ist es aufgebraucht, sagt die App das, und es geht

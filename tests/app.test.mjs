@@ -368,7 +368,7 @@ test('Einführung: Begrüßung, Home-Bildschirm, erste Anmeldung, „Über mich�
   await kontext.close();
 });
 
-test('Berater: der verschlüsselte Rat geht in der nächsten Frage unverändert mit', async () => {
+test('Advisor aus älteren Gesprächen: der verschlüsselte Rat geht in der nächsten Frage unverändert mit', async () => {
   const { seite, kontext, fehler } = await neueSeite();
   await melde(seite, 'ich@test.de', 'geheim-ich');
   await frage(seite, 'Frag den Berater');
@@ -381,8 +381,9 @@ test('Berater: der verschlüsselte Rat geht in der nächsten Frage unverändert 
   assert.equal(antwort.role, 'assistant');
   assert.deepEqual(antwort.content.map((b) => b.type), ['thinking', 'server_tool_use', 'advisor_tool_result', 'text']);
   assert.equal(antwort.content[2].content.encrypted_content, `enc-${erste.nr}`);
-  assert.deepEqual(zweite.tools, erste.koerper.tools);
-  assert.equal(zweite.system[0].text, erste.koerper.system[0].text);
+  // Neu gibt es keinen Advisor; steht er schon im Gespräch, bleibt sein Werkzeug dabei
+  assert.ok(!erste.koerper.tools.some((t) => t.name === 'advisor'));
+  assert.equal(zweite.tools[0].name, 'advisor');
   // Die Kosten rechnen Fable mit. Erste Antwort: Opus 1000·4 + 2000·0,2 + 500·20
   // = 14.400 µ$, Fable 3000·8 + 800·40 = 56.000 µ$; zweite nur Opus 14.400 µ$.
   // Zusammen 84.800 µ$ ≈ 0,08 $ (ohne Fable wären es 0,03 $).
@@ -521,6 +522,21 @@ test('Modellwahl im Eingabefeld: gilt im offenen Gespräch ab der nächsten Frag
   await seite.click('#modellmenue [data-act=aufwand-umschalten]');
   await seite.click('#modellmenue [data-wert=high]');
   await seite.waitForSelector('#knopf-modell:has-text("Sonnet 5.5 · Hoch")');
+  // Wie bei Claude: Titel, vier Modelle mit Claudes Texten, Weitere Modelle zum Aufklappen
+  assert.equal(await seite.textContent('#modellmenue .menue-kopf-titel'), 'Modell');
+  assert.deepEqual(await seite.$eval('#modellmenue .menue-karte', (k) => [...k.querySelectorAll('.menue-name')].map((x) => x.textContent)),
+    ['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5']);
+  assert.match(await seite.textContent('#modellmenue'), /Für deine schwierigsten Herausforderungen/);
+  assert.doesNotMatch(await seite.textContent('#modellmenue'), /Advisor/);
+  assert.equal(await seite.locator('#modellmenue [data-wert=claude-opus-5]').count(), 0);
+  await seite.click('#modellmenue [data-act=weitere-umschalten]');
+  await seite.click('#modellmenue [data-wert=claude-opus-5]');
+  await seite.waitForSelector('#knopf-modell:has-text("Opus 5 · Hoch")');
+  // Ultracode geht mit älteren Modellen nicht
+  assert.equal(await seite.locator('#modellmenue [data-act=ultracode-umschalten][disabled]').count(), 1);
+  await seite.click('#modellmenue [data-wert=claude-sonnet-5-5]');
+  await seite.waitForSelector('#knopf-modell:has-text("Sonnet 5.5 · Hoch")');
+  assert.equal(await seite.locator('#modellmenue [data-act=ultracode-umschalten][disabled]').count(), 0);
   // Ein Klick daneben schließt das Menü
   await seite.click('#verlauf');
   assert.equal(await seite.locator('#modellmenue[hidden]').count(), 1);
@@ -862,7 +878,7 @@ test('Modell und Aufwand wählen: gilt für neue Gespräche, das laufende bleibt
   assert.equal(await seite.inputValue('#wahl-aufwand'), 'medium');
   await seite.selectOption('#wahl-modell', 'claude-fable-5-2');
   await seite.selectOption('#wahl-aufwand', 'xhigh');
-  await seite.waitForSelector('#wahl-modell-text:has-text("Fable antwortet selbst")');
+  await seite.waitForSelector('#wahl-modell-text:has-text("schwierigsten Herausforderungen")');
   await seite.click('#einstellungen button[value=zu]');
 
   // Das laufende Gespräch bleibt bei Opus
@@ -922,9 +938,9 @@ test('Neuigkeit: einmal nach dem Öffnen, „Los geht’s“ schließt es, danac
   await seite.click('.leiste-fuss [data-act=einstellungen]');
   await seite.waitForSelector('#einstellungen[open] #wahl-modell');
   const angebot = await seite.$$eval('#wahl-modell option', (o) => o.map((x) => x.value));
-  assert.deepEqual(angebot, ['claude-opus-5-5', 'claude-opus-5-5-allein', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
+  assert.deepEqual(angebot, ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8']);
   await seite.selectOption('#wahl-modell', 'claude-sonnet-5-5');
-  await seite.waitForSelector('#wahl-modell-text:has-text("Halb so teuer")');
+  await seite.waitForSelector('#wahl-modell-text:has-text("Am effizientesten")');
   await seite.click('#einstellungen button[value=zu]');
 
   await seite.reload();
