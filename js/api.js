@@ -39,7 +39,7 @@ export function zerlegeSSE(puffer) {
 
 export class Abbruch extends Error {}
 
-export async function frage({ token, kontext, nachrichten, signal, beiEreignis }) {
+export async function frage({ token, kontext, nachrichten, container, signal, beiEreignis }) {
   let antwort;
   try {
     antwort = await fetch(KONFIG.funktionUrl, {
@@ -49,7 +49,7 @@ export async function frage({ token, kontext, nachrichten, signal, beiEreignis }
         apikey: KONFIG.publishableKey,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ kontext, nachrichten }),
+      body: JSON.stringify({ kontext, nachrichten, ...(container ? { container } : {}) }),
       signal,
     });
   } catch (fehler) {
@@ -134,6 +134,28 @@ export async function gedaechtnis({ token, art = 'gedaechtnis', id } = {}) {
   const daten = await antwort.json().catch(() => ({}));
   if (!antwort.ok) throw new Error(daten.fehler || `Fehler ${antwort.status}`);
   return daten.erinnerungen || [];
+}
+
+/* Lädt eine Datei zum Auswerten bei Anthropic hoch (über die Funktion) und
+ * gibt ihre file_id zurück. */
+export async function dateiHochladen({ token, name, medienTyp, daten }) {
+  let antwort;
+  try {
+    antwort = await fetch(KONFIG.funktionUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: KONFIG.publishableKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ art: 'datei-hochladen', name, medienTyp, daten }),
+    });
+  } catch {
+    throw new Error('Zum Hochladen braucht es Netz.');
+  }
+  const d = await antwort.json().catch(() => ({}));
+  if (!antwort.ok || !d.file_id) throw new Error(d.fehler || `Fehler ${antwort.status}`);
+  return d.file_id;
 }
 
 /* Der sichtbare Text einer gespeicherten Antwort. Denkschritte und andere

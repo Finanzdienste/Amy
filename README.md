@@ -46,6 +46,18 @@ Console, nicht über ein Claude-Abo.
   dem Senden verkleinert (längste Seite 1568 Pixel, JPEG), PDFs gehen bis
   10 MB so, wie sie sind (`js/anhaenge.js`). Sie liegen als `image`- und
   `document`-Blöcke in der Nachricht und mit dem Gespräch auf dem Gerät.
+- **Code ausführen** wie bei Claude: Claude hat das Werkzeug
+  `code_execution_20260521` und rechnet in einer abgeschotteten Umgebung bei
+  Anthropic (Python mit pandas, matplotlib usw., ohne Internet). Über ＋ gehen
+  auch CSV-, Excel-, JSON- und Textdateien bis 20 MB: Die App lädt sie beim
+  Anhängen über die Funktion bei der Files API hoch (`art: "datei-hochladen"`)
+  und schickt nur einen `container_upload`-Verweis mit. Den Code zeigt die
+  App unter „Code ausgeführt“ zum Aufklappen; Diagramme und Dateien, die der
+  Code erzeugt, holt die Funktion ab und schickt sie mit „fertig“ (je bis
+  8 MB, zusammen bis 20 MB). Die App speichert sie mit dem Gespräch und nutzt
+  die Umgebung beim nächsten Mal wieder, solange sie gilt (etwa eine Stunde).
+  Mit der Websuche kostet das nichts extra, sonst 0,05 $ pro Stunde nach
+  1 550 freien Stunden im Monat. Schalter unter ＋, Vorgabe an.
 - **Modellwahl im Eingabefeld**, wie bei Claude: eine Liste mit Haken (am
   Handy als Blatt von unten), darunter Aufwand zum Aufklappen und der
   Schalter Ultracode. Alles gilt im offenen Gespräch ab der nächsten Frage
@@ -242,6 +254,8 @@ liegt.
   Protokoll. Sie
   merkt sich nur, was jede Antwort gekostet hat (Zeit, Nutzer-ID, Modell,
   Betrag).
+- Dateien zum Auswerten (CSV, Excel …) liegen bei Anthropic in der Files API,
+  damit Claude sie beim Code ausführen lesen kann.
 - Ein Gespräch, das auf dem Handy geführt wurde, ist auf dem Rechner nicht
   zu sehen, und umgekehrt.
 

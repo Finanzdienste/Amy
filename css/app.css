@@ -2082,3 +2082,67 @@ svg {
     margin: 0.4rem auto 0.6rem;
   }
 }
+
+/* Code ausführen: wie bei Claude zum Aufklappen, darunter Diagramme und Dateien */
+.code-hinweis {
+  margin: 0 0 0.6rem;
+  font-size: 0.82rem;
+  color: var(--text-leise);
+}
+
+.code-hinweis summary {
+  cursor: pointer;
+}
+
+.code-schritt {
+  margin-top: 0.5rem;
+}
+
+.code-titel {
+  margin: 0 0 0.2rem;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.code-schritt pre {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  overflow-x: auto;
+  max-height: 22rem;
+  border-radius: 0.5rem;
+  background: var(--code-grund);
+  color: var(--text);
+  font-size: 0.8rem;
+  white-space: pre;
+}
+
+.code-schritt pre.code-ausgabe {
+  margin-top: 0.3rem;
+  color: var(--text-leise);
+}
+
+.code-bild {
+  margin: 0 0 0.75rem;
+}
+
+.code-bild img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+  background: #fff;
+}
+
+.datei-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0.5rem 0.6rem 0;
+  padding: 0.35rem 0.75rem 0.35rem 0.4rem;
+  border: 1px solid var(--linie);
+  border-radius: 0.6rem;
+  color: var(--text);
+  font-size: 0.85rem;
+  text-decoration: none;
+}

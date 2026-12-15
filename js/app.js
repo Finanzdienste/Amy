@@ -9,10 +9,10 @@
  */
 
 import { anmelden, abmelden, gueltigesToken, sitzung } from './auth.js';
-import { Abbruch, frage, gedaechtnis, textAus, verbrauchHolen } from './api.js';
+import { Abbruch, dateiHochladen, frage, gedaechtnis, textAus, verbrauchHolen } from './api.js';
 import { markdownZuHtml, maskiere } from './markdown.js';
 import { alsDollar, kostenUSD } from './kosten.js';
-import { AnhangFehler, GRENZEN, anhaengeAus, anhangLesen, datenUrl, inhaltMit, projektDateiLesen } from './anhaenge.js';
+import { AnhangFehler, DATEN_ENDUNGEN, GRENZEN, anhaengeAus, anhangLesen, datenUrl, endungAus, inhaltMit, projektDateiLesen } from './anhaenge.js';
 import { neuesProjekt, projektHtml, projektKontext, uebersichtHtml } from './projekte.js';
 import { neueVariante, variantenAn, wechsleVariante } from './verlauf.js';
 import { artefakteIn, dateiVon, inhaltHtml, karteHtml, versionenVon, ARTEN } from './artefakt.js';
@@ -21,7 +21,7 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '14';
+export const FASSUNG = '15';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -80,17 +80,14 @@ const VORGABE = { modell: 'claude-opus-5-5', aufwand: 'medium' };
  * Für die nächste Neuigkeit Kennung und Text ändern. Wer die Einführung
  * gerade erst sieht, bekommt das Fenster nicht. */
 const NEUIGKEIT = {
-  kennung: 'wie-claude-1',
-  titel: 'Neu: Frag mal ist jetzt wie Claude aufgebaut',
+  kennung: 'code-1',
+  titel: 'Neu: Claude kann jetzt Code ausführen',
   html: `
     <ul class="einf-liste">
-      <li><strong>Fotos und PDFs</strong> über ＋ im Eingabefeld anhängen</li>
-      <li><strong>Websuche:</strong> Claude schaut bei aktuellen Fragen im Netz nach und zeigt die Quellen</li>
-      <li><strong>Gedächtnis:</strong> Claude merkt sich Wichtiges über dich – sag einfach „Merk dir …“</li>
-      <li><strong>Projekte</strong> mit eigenen Anweisungen und Dateien (links in der Leiste)</li>
-      <li><strong>Artefakte:</strong> Briefe, Pläne und Code in einer eigenen Ansicht zum Kopieren</li>
-      <li>Fragen <strong>bearbeiten</strong>, Antworten <strong>neu erzeugen</strong>, Claudes <strong>Gedanken</strong> aufklappen, Gespräche <strong>durchsuchen</strong> und umbenennen</li>
-      <li>Modell und Aufwand wählst du jetzt direkt unter dem Eingabefeld</li>
+      <li><strong>Genau rechnen:</strong> Für Rechnungen schreibt Claude ein kleines Programm und führt es aus, statt zu schätzen</li>
+      <li><strong>Tabellen auswerten:</strong> Über ＋ kannst du jetzt auch CSV-, Excel-, JSON- und Textdateien anhängen</li>
+      <li><strong>Diagramme und Dateien:</strong> Was dabei entsteht, steht direkt in der Antwort – Bilder zum Ansehen, Dateien zum Herunterladen</li>
+      <li>Den Code siehst du unter „Code ausgeführt“ zum Aufklappen; ausschalten kannst du es unter ＋</li>
     </ul>`,
 };
 
@@ -266,7 +263,7 @@ async function zeigeApp() {
               <span class="werkzeug-chip" id="chip-websuche" hidden>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg>
                 <span class="chip-text">Websuche</span></span>
-              <input type="file" id="datei" accept="image/*,application/pdf" multiple hidden>
+              <input type="file" id="datei" accept="image/*,application/pdf,${DATEN_ENDUNGEN.map((e) => `.${e}`).join(',')}" multiple hidden>
               <span class="lueckenfueller"></span>
               <div class="wahl-halter modell-halter">
                 <button type="button" class="knopf-modell" id="knopf-modell" data-act="modellmenue"
@@ -298,6 +295,7 @@ async function zeigeApp() {
   ]);
   zustand.websuche = websuche !== false;
   zustand.ultracode = (await speicher.holeEinstellung(id, 'ultracode')) === true;
+  zustand.code = (await speicher.holeEinstellung(id, 'code')) !== false;
   zustand.gedaechtnisAn = (await speicher.holeEinstellung(id, 'gedaechtnisAn')) !== false;
   zustand.projekte = (await speicher.holeEinstellung(id, 'projekte')) || [];
   zustand.ansicht = null;
@@ -326,6 +324,10 @@ async function zeigeApp() {
     }
     const text = feld.value;
     if (!text.trim() && !zustand.anhaenge.length) return;
+    if (zustand.anhaenge.some((a) => a.laedt)) {
+      zeigeAnhangFehler('Einen Moment, die Datei wird noch hochgeladen.');
+      return;
+    }
     const anhaenge = zustand.anhaenge;
     zustand.anhaenge = [];
     zeichneAnhaenge();
@@ -518,8 +520,55 @@ function anhangHtml(a, { weg = null } = {}) {
   if (a.art === 'bild') {
     return `<div class="anhang bild"><img src="${datenUrl(a)}" alt="${maskiere(a.name)}">${x}</div>`;
   }
-  return `<div class="anhang pdf"><span class="pdf-zeichen" aria-hidden="true">PDF</span>
-    <span class="anhang-name">${maskiere(a.name)}</span>${x}</div>`;
+  const zeichen = a.art === 'datei' ? endungAus(a.name) : 'PDF';
+  return `<div class="anhang pdf${a.art === 'datei' ? ' datei' : ''}"><span class="pdf-zeichen" aria-hidden="true">${maskiere(zeichen)}</span>
+    <span class="anhang-name">${maskiere(a.name)}${a.laedt ? ' <em>lädt hoch …</em>' : ''}</span>${x}</div>`;
+}
+
+/* Code, den Claude ausgeführt hat – wie bei Claude zum Aufklappen, darunter
+ * die Diagramme und Dateien, die dabei entstanden sind. */
+const CODE_WERKZEUGE = ['code_execution', 'bash_code_execution', 'text_editor_code_execution'];
+
+function codeSchritt(aufruf, ergebnis) {
+  const e = ergebnis?.content || {};
+  const ein = aufruf.input || {};
+  let code = '';
+  let titel = 'Code';
+  if (aufruf.name === 'text_editor_code_execution') {
+    titel = ein.command === 'view' ? 'Datei angesehen' : ein.command === 'create' ? 'Datei angelegt' : 'Datei geändert';
+    code = `${ein.path || ''}${ein.file_text ? `\n\n${ein.file_text}` : ''}`;
+  } else {
+    code = String(ein.code ?? ein.command ?? '');
+  }
+  const ausgabe = [e.stdout, e.stderr].filter((t) => typeof t === 'string' && t.trim()).join('\n').trim();
+  const fehler = e.type && /error/.test(e.type) ? `Fehler: ${e.error_code || 'unbekannt'}` : '';
+  return `<div class="code-schritt"><p class="code-titel">${maskiere(titel)}</p>
+    <pre><code>${maskiere(code.slice(0, 20000))}</code></pre>
+    ${ausgabe || fehler ? `<pre class="code-ausgabe">${maskiere((ausgabe || fehler).slice(0, 20000))}</pre>` : ''}</div>`;
+}
+
+function dateiHtml(id) {
+  const d = zustand.aktuell?.dateien?.[id];
+  if (!d) return '';
+  if (d.daten && /^image\/(png|jpe?g|gif|webp|svg\+xml)$/.test(d.medienTyp || '')) {
+    return `<figure class="code-bild"><img src="${datenUrl(d)}" alt="${maskiere(d.name)}"></figure>`;
+  }
+  if (!d.daten) return `<p class="datei-link">${maskiere(d.name)} <em>(zu groß zum Laden)</em></p>`;
+  return `<a class="datei-link" href="${datenUrl(d)}" download="${maskiere(d.name)}">
+    <span class="pdf-zeichen" aria-hidden="true">${maskiere(endungAus(d.name))}</span> ${maskiere(d.name)}</a>`;
+}
+
+function codeHtml(inhalt) {
+  if (!Array.isArray(inhalt)) return '';
+  const aufrufe = inhalt.filter((b) => b?.type === 'server_tool_use' && CODE_WERKZEUGE.includes(b.name));
+  if (!aufrufe.length) return '';
+  const ergebnisse = inhalt.filter((b) => /code_execution_tool_result$/.test(b?.type || ''));
+  const schritte = aufrufe.map((a) => codeSchritt(a, ergebnisse.find((r) => r.tool_use_id === a.id))).join('');
+  const ids = ergebnisse.flatMap((r) => (Array.isArray(r.content?.content) ? r.content.content : []))
+    .map((d) => d?.file_id).filter(Boolean);
+  const n = aufrufe.length;
+  return `<details class="code-hinweis"><summary>Code ausgeführt${n > 1 ? ` (${n} Schritte)` : ''}</summary>${schritte}</details>
+    ${[...new Set(ids)].map(dateiHtml).join('')}`;
 }
 
 const SYMBOLE = {
@@ -679,12 +728,14 @@ function nachrichtHtml(n, index) {
     return `<div class="nachricht von-claude zwischen">
       ${gedankenHtml(gedankenAus(n.content))}${berater}
       ${text.trim() ? `<div class="md">${markdownZuHtml(text)}</div>` : ''}
+      ${codeHtml(n.content)}
       ${werkzeugNotizen(n.content)}</div>`;
   }
   return `
     <div class="nachricht von-claude">
       ${gedankenHtml(gedankenAus(n.content))}${berater}
       ${hatGesucht(n.content) && !quellenAus(n.content).length ? '<p class="berater-hinweis">Hat im Netz gesucht</p>' : ''}
+      ${codeHtml(n.content)}
       <div class="md">${markdownZuHtml(text)}</div>
       ${werkzeugNotizen(n.content)}
       ${quellenHtml(n.content)}
@@ -703,6 +754,7 @@ function laufHier() {
 function laufendHtml(l) {
   const zustandText = l.helfer ? `arbeitet mit ${l.helfer} Helfern${l.helferFertig ? ` (${l.helferFertig} fertig)` : ''}`
     : l.werkzeug === 'artefakt' ? 'erstellt ein Artefakt'
+    : l.werkzeug === 'rechnet' ? 'führt Code aus'
     : l.werkzeug === 'sucht' ? 'sucht im Netz'
     : l.werkzeug === 'liest' ? 'liest eine Seite'
       : l.berater ? 'fragt Fable um Rat' : l.denkt ? 'denkt nach' : 'liest';
@@ -888,10 +940,29 @@ async function anhaengeDazu(dateien) {
       zeigeAnhangFehler(`Höchstens ${GRENZEN.anzahl} Anhänge pro Nachricht.`);
       break;
     }
+    let a;
     try {
-      zustand.anhaenge.push(await anhangLesen(datei));
+      a = await anhangLesen(datei);
     } catch (fehler) {
       zeigeAnhangFehler(fehler instanceof AnhangFehler ? fehler.message : 'Die Datei ließ sich nicht lesen.');
+    }
+    if (a?.art === 'datei') {
+      // Gleich hochladen; bis dahin steht „lädt hoch …“ daran
+      a.laedt = true;
+      zustand.anhaenge.push(a);
+      zeichneAnhaenge();
+      try {
+        const token = await gueltigesToken();
+        if (!token) throw new Error('Bitte neu anmelden.');
+        a.fileId = await dateiHochladen({ token, name: a.name, medienTyp: a.medienTyp, daten: a.daten });
+        delete a.daten;
+        a.laedt = false;
+      } catch (fehler) {
+        zustand.anhaenge = zustand.anhaenge.filter((x) => x !== a);
+        zeigeAnhangFehler(`„${a.name}“ ließ sich nicht hochladen: ${fehler.message}`);
+      }
+    } else if (a) {
+      zustand.anhaenge.push(a);
     }
     zeichneAnhaenge();
   }
@@ -915,6 +986,7 @@ function aktuelleWahl() {
     aufwand: AUFWAENDE[k?.aufwand] ? k.aufwand : zustand.aufwand,
     // Ältere Gespräche ohne Angabe: Websuche an, wie in der Funktion
     websuche: k ? k.websuche !== false : zustand.websuche,
+    code: k ? k.code !== false : zustand.code,
     ultracode: k ? k.ultracode === true : zustand.ultracode,
   };
 }
@@ -928,15 +1000,20 @@ function zeichnePlusmenue(offen) {
   menue.hidden = !offen;
   knopf.setAttribute('aria-expanded', String(offen));
   if (!offen) return;
-  const { websuche } = aktuelleWahl();
+  const { websuche, code } = aktuelleWahl();
   menue.innerHTML = `
     <button type="button" role="menuitem" class="menue-zeile" data-act="anhang">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
-      Fotos oder PDFs hinzufügen</button>
+      Dateien hinzufügen</button>
     <button type="button" role="menuitemcheckbox" aria-checked="${websuche}" class="menue-zeile" data-act="websuche-umschalten">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg>
       Websuche
       <span class="schalter${websuche ? ' an' : ''}" aria-hidden="true"><span></span></span>
+    </button>
+    <button type="button" role="menuitemcheckbox" aria-checked="${code}" class="menue-zeile" data-act="code-umschalten">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/></svg>
+      Code ausführen
+      <span class="schalter${code ? ' an' : ''}" aria-hidden="true"><span></span></span>
     </button>`;
 }
 
@@ -994,7 +1071,8 @@ async function waehle(art, wert) {
   if (art === 'aufwand' && AUFWAENDE[wert]) zustand.aufwand = wert;
   if (art === 'websuche') zustand.websuche = Boolean(wert);
   if (art === 'ultracode') zustand.ultracode = Boolean(wert);
-  const neu = { modell: zustand.modell, aufwand: zustand.aufwand, websuche: zustand.websuche, ultracode: zustand.ultracode }[art];
+  if (art === 'code') zustand.code = Boolean(wert);
+  const neu = { modell: zustand.modell, aufwand: zustand.aufwand, websuche: zustand.websuche, ultracode: zustand.ultracode, code: zustand.code }[art];
   await speicher.setzeEinstellung(id, art, neu);
   const g = zustand.aktuell;
   if (g?.nachrichten.length) {
@@ -1003,7 +1081,7 @@ async function waehle(art, wert) {
     await merke(g);
   }
   zeichneModellknopf();
-  if (art === 'websuche') zeichnePlusmenue(true);
+  if (art === 'websuche' || art === 'code') zeichnePlusmenue(true);
   else zeichneModellmenue(true);
 }
 
@@ -1031,6 +1109,7 @@ function neuesGespraech() {
     kontext: {
       ueberMich: zustand.ueberMich, datum: heute(), modell: zustand.modell, aufwand: zustand.aufwand,
       websuche: zustand.websuche,
+      code: zustand.code,
       ultracode: zustand.ultracode,
       // Wie bei Claude: Was es sich gemerkt hat, weiß es in jedem neuen Gespräch
       gedaechtnisAn: zustand.gedaechtnisAn,
@@ -1072,6 +1151,14 @@ function gibtEs(g) {
   return g.nutzer === nutzerId() && zustand.gespraeche.some((x) => x.id === g.id);
 }
 
+/* Die Umgebung vom letzten Mal, solange sie noch ein paar Minuten gilt
+ * (sie läuft nach etwa einer Stunde ab). */
+function containerFuer(g) {
+  const c = g.container;
+  if (!c?.id) return undefined;
+  return c.bis && Date.parse(c.bis) - Date.now() > 2 * 60_000 ? c.id : undefined;
+}
+
 async function antwortHolen(g) {
   const lauf = { ctrl: new AbortController(), text: '', denkt: false, versteckt: document.hidden };
   zustand.laeufe.set(g.id, lauf);
@@ -1095,6 +1182,7 @@ async function antwortHolen(g) {
         token,
         kontext: g.kontext,
         nachrichten: g.nachrichten,
+        container: containerFuer(g),
         signal: lauf.ctrl.signal,
         beiEreignis: (e) => {
           if (e.t === 'denkt') lauf.denkt = true;
@@ -1103,7 +1191,7 @@ async function antwortHolen(g) {
           if (e.t === 'helfer') Object.assign(lauf, { helfer: e.n, helferFertig: 0 });
           if (e.t === 'helfer-fertig') lauf.helferFertig = (lauf.helferFertig || 0) + 1;
           if (e.t === 'text') lauf.helfer = 0;
-          if (e.t === 'sucht' || e.t === 'liest' || e.t === 'artefakt') lauf.werkzeug = e.t;
+          if (e.t === 'sucht' || e.t === 'liest' || e.t === 'artefakt' || e.t === 'rechnet') lauf.werkzeug = e.t;
           if (e.t === 'gemerkt' || e.t === 'vergessen') {
             lauf.werkzeug = null;
             ladeGedaechtnis();
@@ -1125,6 +1213,15 @@ async function antwortHolen(g) {
         if (neu && zustand.aktuell?.id === g.id) zustand.artefakt = { index: neu.index, nr: neu.nr };
       } else if (Array.isArray(fertig.inhalt) && fertig.inhalt.length) {
         g.nachrichten.push({ role: 'assistant', content: fertig.inhalt });
+      }
+      // Code ausführen: dieselbe Umgebung beim nächsten Mal, und was der Code
+      // erzeugt hat (Diagramme, Dateien), liegt mit dem Gespräch auf dem Gerät
+      if (fertig.container) g.container = { id: fertig.container, bis: fertig.containerBis || null };
+      if (Array.isArray(fertig.dateien) && fertig.dateien.length) {
+        g.dateien = { ...g.dateien };
+        for (const d of fertig.dateien) {
+          if (d?.file_id) g.dateien[d.file_id] = { name: String(d.name || 'datei'), medienTyp: String(d.medienTyp || ''), ...(d.daten ? { daten: d.daten } : {}) };
+        }
       }
       g.verbrauch.push({ zeit: Date.now(), usd: kostenUSD(fertig.nutzung, fertig.modell) });
       ladeGuthaben();
@@ -1467,6 +1564,7 @@ app.addEventListener('click', async (e) => {
   if (akt === 'modellmenue') zeichneModellmenue($('#modellmenue')?.hidden);
   if (akt === 'plusmenue') zeichnePlusmenue($('#plusmenue')?.hidden);
   if (akt === 'websuche-umschalten') await waehle('websuche', !aktuelleWahl().websuche);
+  if (akt === 'code-umschalten') await waehle('code', !aktuelleWahl().code);
   if (akt === 'waehle-modell') await waehle('modell', ziel.dataset.wert);
   if (akt === 'waehle-aufwand') await waehle('aufwand', ziel.dataset.wert);
   if (akt === 'ultracode-umschalten') await waehle('ultracode', !aktuelleWahl().ultracode);

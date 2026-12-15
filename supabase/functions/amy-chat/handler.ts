@@ -16,7 +16,7 @@
  * wird nur, was eine Antwort gekostet hat (für die Anzeige des Guthabens).
  */
 
-import Anthropic from "npm:@anthropic-ai/sdk@1.7.0";
+import Anthropic, { toFile } from "npm:@anthropic-ai/sdk@1.7.0";
 import { kostenUSD } from "./kosten.js";
 
 export const MODELL = "claude-opus-5-5";
@@ -172,12 +172,19 @@ export const HELFER = {
   strict: true,
 };
 
+/* Code ausführen: Claude rechnet und wertet Dateien in einer abgeschotteten
+ * Umgebung bei Anthropic aus (Python mit pandas, matplotlib usw., ohne
+ * Internet). Zusammen mit der Websuche kostet das nichts extra, sonst
+ * 0,05 $ pro Stunde nach 1 550 freien Stunden im Monat. */
+export const CODE = { type: "code_execution_20260521", name: "code_execution" };
+
 /* Die Werkzeuge einer Anfrage – in fester Reihenfolge, damit sie im ganzen
  * Gespräch gleich bleiben, solange niemand etwas umstellt. */
-export function werkzeugeFuer(wahl: { modell: string; berater: boolean; websuche: boolean; gedaechtnis?: boolean; ultracode?: boolean }) {
+export function werkzeugeFuer(wahl: { modell: string; berater: boolean; websuche: boolean; code?: boolean; gedaechtnis?: boolean; ultracode?: boolean }) {
   const liste: unknown[] = [];
   if (wahl.berater) liste.push(...WERKZEUGE);
   if (wahl.websuche) liste.push(...(/haiku/.test(wahl.modell) ? WEB_WERKZEUGE_EINFACH : WEB_WERKZEUGE));
+  if (wahl.code) liste.push(CODE);
   if (wahl.gedaechtnis) liste.push(ERINNERUNG);
   liste.push(ARTEFAKT);
   if (wahl.ultracode) liste.push(HELFER);
@@ -238,6 +245,8 @@ export type Kontext = {
   aufwand?: string;
   /** Websuche an (Vorgabe) oder aus; im Eingabefeld unter ＋ umstellbar. */
   websuche?: boolean;
+  /** Code ausführen an (Vorgabe) oder aus; im Eingabefeld unter ＋ umstellbar. */
+  code?: boolean;
   /** Ultracode: große Aufgaben auf mehrere Helfer verteilen (Vorgabe aus). */
   ultracode?: boolean;
   /** Gedächtnis an (Vorgabe) oder aus. */
@@ -275,6 +284,7 @@ export function einstellungenAus(kontext: Kontext) {
   return {
     modell: wahl.modell, aufwand, berater: wahl.berater,
     websuche: kontext.websuche !== false,
+    code: kontext.code !== false,
     gedaechtnis: kontext.gedaechtnisAn !== false,
     ultracode: kontext.ultracode === true,
   };
@@ -290,7 +300,7 @@ export function einstellungenAus(kontext: Kontext) {
  * Wer diesen Text ändert, ändert ihn auch für laufende Gespräche. Das geht,
  * kostet aber beim nächsten Mal in jedem dieser Gespräche den Zwischenspeicher.
  */
-export function systemText(kontext: Kontext, { berater = true, websuche = false, gedaechtnis = false, ultracode = false } = {}): string {
+export function systemText(kontext: Kontext, { berater = true, websuche = false, code = false, gedaechtnis = false, ultracode = false } = {}): string {
   const teile = [
     "Du sprichst mit jemandem über eine kleine private Chat-App. " +
       "Antworte in der Sprache, in der man dir schreibt, und so lang, " +
@@ -307,6 +317,16 @@ export function systemText(kontext: Kontext, { berater = true, websuche = false,
       : "In dieser App hast du keinen Zugang zum Internet. Wenn eine Frage " +
         "von Ereignissen nach deinem Wissensstand abhängen könnte, sag das.",
   ];
+  if (code) {
+    teile.push(
+      "Mit code_execution führst du Code aus (Python mit pandas, numpy, " +
+        "matplotlib, openpyxl und mehr; ohne Internet). Nutze das für " +
+        "Rechnungen, die genau stimmen müssen, und um Dateien auszuwerten, " +
+        "die man dir schickt (CSV, Excel, JSON, Text). Diagramme und Dateien, " +
+        "die du erzeugst, speicherst du unter /tmp/outputs; die App zeigt " +
+        "Bilder in der Antwort und bietet andere Dateien zum Herunterladen an.",
+    );
+  }
   if (berater) {
     teile.push(
       "Du hast einen Berater, das Werkzeug advisor, ein noch stärkeres " +
@@ -525,6 +545,51 @@ async function nutzerZumToken(
 
 type Nachricht = { role: "user" | "assistant"; content: unknown };
 
+/* Hochgeladene Dateien (container_upload) tragen in der App ihren Namen mit;
+ * die API kennt das Feld nicht. */
+export function ohneDateinamen(nachrichten: Nachricht[]): { nachrichten: Nachricht[]; mitDateien: boolean } {
+  let mitDateien = false;
+  const neu = nachrichten.map((n) => {
+    if (!Array.isArray(n.content)) return n;
+    return {
+      ...n,
+      content: (n.content as { type?: string; file_id?: string }[]).map((b) => {
+        if (b?.type !== "container_upload") return b;
+        mitDateien = true;
+        return { type: "container_upload", file_id: b.file_id };
+      }),
+    };
+  });
+  return { nachrichten: neu, mitDateien };
+}
+
+/* Die Dateien, die Code in einer Antwort erzeugt hat (Diagramme, Tabellen). */
+export function erzeugteDateien(inhalt: unknown[]): string[] {
+  const ids: string[] = [];
+  for (const b of inhalt as { type?: string; content?: { content?: { file_id?: string }[] } }[]) {
+    if (!/code_execution_tool_result$/.test(b?.type ?? "")) continue;
+    for (const d of b.content?.content ?? []) {
+      if (typeof d?.file_id === "string" && !ids.includes(d.file_id)) ids.push(d.file_id);
+    }
+  }
+  return ids;
+}
+
+function base64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(s);
+}
+
+/* Höchstens so viele erzeugte Dateien pro Antwort, je höchstens so groß. */
+const MAX_DATEIEN = 10;
+const MAX_DATEI_BYTES = 8 * 1024 * 1024;
+const MAX_DATEIEN_GESAMT = 20 * 1024 * 1024;
+/* Hochladen zum Auswerten: CSV, Excel und Ähnliches, höchstens 20 MB. */
+const MAX_HOCHLADEN_BYTES = 20 * 1024 * 1024;
+
 function pruefeNachrichten(wert: unknown): Nachricht[] | string {
   if (!Array.isArray(wert) || wert.length === 0) {
     return "Es fehlen die Nachrichten.";
@@ -619,10 +684,34 @@ export function erstelleHandler(env: Umgebung) {
           "Der API-Schlüssel fehlt noch. Er gehört als Secret ANTHROPIC_API_KEY in die Supabase-Funktion.",
       }, cors);
     }
-    const nachrichten = pruefeNachrichten(eingabe.nachrichten);
-    if (typeof nachrichten === "string") {
-      return json(400, { fehler: nachrichten }, cors);
+    if (eingabe.art === "datei-hochladen") {
+      const d = eingabe as { name?: unknown; medienTyp?: unknown; daten?: unknown };
+      const name = String(d.name ?? "Datei").replace(/[\\/]/g, "_").slice(0, 200) || "Datei";
+      let bytes: Uint8Array;
+      try {
+        bytes = Uint8Array.from(atob(String(d.daten ?? "")), (c) => c.charCodeAt(0));
+      } catch {
+        return json(400, { fehler: "Die Datei ist nicht lesbar angekommen." }, cors);
+      }
+      if (!bytes.length) return json(400, { fehler: "Die Datei ist leer." }, cors);
+      if (bytes.length > MAX_HOCHLADEN_BYTES) {
+        return json(413, { fehler: `Die Datei ist zu groß (höchstens ${MAX_HOCHLADEN_BYTES / 1024 / 1024} MB).` }, cors);
+      }
+      try {
+        const typ = String(d.medienTyp ?? "") || "application/octet-stream";
+        const datei = await client.files.upload({ file: await toFile(bytes, name, { type: typ }) });
+        return json(200, { file_id: datei.id, name }, cors);
+      } catch (fehler) {
+        console.error(fehler);
+        return json(502, { fehler: fehlerText(fehler) }, cors);
+      }
     }
+
+    const geprueft = pruefeNachrichten(eingabe.nachrichten);
+    if (typeof geprueft === "string") {
+      return json(400, { fehler: geprueft }, cors);
+    }
+    const { nachrichten, mitDateien } = ohneDateinamen(geprueft);
 
     // Projektdateien vor die erste Frage
     const vorne = projektBloecke(eingabe.kontext?.projekt?.dateien);
@@ -635,6 +724,15 @@ export function erstelleHandler(env: Umgebung) {
     }
 
     const wahl = einstellungenAus(eingabe.kontext ?? {});
+    // Hochgeladene Dateien gehen nur mit Code ausführen
+    if (mitDateien) wahl.code = true;
+    // Die Umgebung vom letzten Mal: Dateien und Variablen sind dann noch da.
+    let container = wahl.code && /^container_[A-Za-z0-9]+$/.test(String((eingabe as { container?: unknown }).container ?? ""))
+      ? String((eingabe as { container?: unknown }).container)
+      : null;
+    // Wann die Umgebung abläuft; die App schickt sie danach nicht mehr mit,
+    // denn eine abgelaufene nimmt die API stillschweigend nicht an.
+    let containerBis: string | null = null;
     const system = [{ type: "text", text: systemText(eingabe.kontext ?? {}, wahl) }];
     const werkzeuge = werkzeugeFuer(wahl);
     const anfrage = (verlauf: unknown[]) =>
@@ -647,6 +745,7 @@ export function erstelleHandler(env: Umgebung) {
         messages: verlauf as any,
         // deno-lint-ignore no-explicit-any
         ...(werkzeuge.length ? { tools: werkzeuge as any } : {}),
+        ...(container ? { container } : {}),
         thinking: {
           type: "adaptive",
           // Eine Zusammenfassung der Gedanken, zum Aufklappen in der App wie
@@ -758,6 +857,7 @@ export function erstelleHandler(env: Umgebung) {
             ];
             stream = anfrage(verlauf);
             if (abgebrochen) stream.abort();
+            try {
             for await (const ereignis of stream) {
               if (ereignis.type === "content_block_start") {
                 const block = ereignis.content_block as { type: string; name?: string };
@@ -768,6 +868,7 @@ export function erstelleHandler(env: Umgebung) {
                 if (block.type === "server_tool_use" && block.name === "web_search") sende({ t: "sucht" });
                 if (block.type === "server_tool_use" && block.name === "web_fetch") sende({ t: "liest" });
                 if (block.type === "tool_use" && block.name === "artefakt") sende({ t: "artefakt" });
+                if (block.type === "server_tool_use" && /code_execution$/.test(block.name ?? "")) sende({ t: "rechnet" });
               } else if (ereignis.type === "content_block_delta") {
                 if (ereignis.delta.type === "text_delta") {
                   sende({ t: "text", d: ereignis.delta.text });
@@ -779,7 +880,20 @@ export function erstelleHandler(env: Umgebung) {
                 controller.enqueue(kodierer.encode(": ping\n\n"));
               }
             }
+            } catch (fehler) {
+              // Die Umgebung vom letzten Mal ist abgelaufen: mit einer neuen weiter
+              if (container && fehler instanceof Anthropic.BadRequestError && /container/i.test(String(fehler.message))) {
+                container = null;
+                continue;
+              }
+              throw fehler;
+            }
             nachricht = await stream.finalMessage();
+            const c = (nachricht as { container?: { id?: string; expires_at?: string } | null }).container;
+            if (c?.id) {
+              container = c.id;
+              containerBis = c.expires_at ?? null;
+            }
             inhalt.push(...nachricht.content);
             nutzungen.push(nachricht.usage);
             if (nachricht.stop_reason === "pause_turn" && pausen < MAX_FORTSETZUNGEN) {
@@ -810,6 +924,27 @@ export function erstelleHandler(env: Umgebung) {
           }
           if (inhalt.length) neue.push({ role: "assistant", content: inhalt });
           const nutzung = nutzungen.length === 1 ? nutzungen[0] : nutzungen;
+          // Was der Code erzeugt hat, holt die Funktion gleich ab: Die App
+          // zeigt es an und speichert es mit dem Gespräch.
+          const dateien = [];
+          let gesamt = 0;
+          for (const id of neue.flatMap((n) => n.role === "assistant" ? erzeugteDateien(n.content) : []).slice(0, MAX_DATEIEN)) {
+            try {
+              const meta = await client.files.retrieveMetadata(id);
+              const name = String(meta.filename ?? "datei").split("/").pop() || "datei";
+              const eintrag: Record<string, unknown> = { file_id: id, name, medienTyp: meta.mime_type || "application/octet-stream" };
+              if (Number(meta.size_bytes ?? 0) <= MAX_DATEI_BYTES) {
+                const bytes = new Uint8Array(await (await client.files.download(id)).arrayBuffer());
+                if (bytes.length <= MAX_DATEI_BYTES && gesamt + bytes.length <= MAX_DATEIEN_GESAMT) {
+                  eintrag.daten = base64(bytes);
+                  gesamt += bytes.length;
+                }
+              }
+              dateien.push(eintrag);
+            } catch (fehler) {
+              console.error(fehler);
+            }
+          }
           sende({
             t: "fertig",
             inhalt: neue.at(-1)?.role === "assistant" ? neue.at(-1)!.content : [],
@@ -817,6 +952,8 @@ export function erstelleHandler(env: Umgebung) {
             stop: nachricht.stop_reason,
             modell: nachricht.model,
             nutzung,
+            ...(container ? { container, containerBis } : {}),
+            ...(dateien.length ? { dateien } : {}),
           });
           await kostenMerken(env, nutzer.id, nachricht.model, kostenUSD(nutzung, nachricht.model));
         } catch (fehler) {

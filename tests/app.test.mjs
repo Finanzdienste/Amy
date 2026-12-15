@@ -444,11 +444,11 @@ test('Anhänge: Foto und PDF über ＋, entfernen, senden, nach dem Neuladen noc
   await seite.setInputFiles('#datei', [
     { name: 'urlaub.png', mimeType: 'image/png', buffer: PNG },
     { name: 'brief.pdf', mimeType: 'application/pdf', buffer: PDF },
-    { name: 'notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('x') },
+    { name: 'film.mp4', mimeType: 'video/mp4', buffer: Buffer.from('x') },
   ]);
   await seite.waitForSelector('#anhang-reihe .anhang.pdf');
   assert.equal(await seite.locator('#anhang-reihe .anhang').count(), 2);
-  assert.match(await seite.textContent('#anhang-fehler'), /nur Fotos und PDFs/);
+  assert.match(await seite.textContent('#anhang-fehler'), /Fotos, PDFs und Dateien zum Auswerten/);
   // Ein zweites Foto dazu und wieder weg
   await seite.setInputFiles('#datei', [{ name: 'weg.png', mimeType: 'image/png', buffer: PNG }]);
   await seite.waitForFunction(() => document.querySelectorAll('#anhang-reihe .anhang').length === 3);
@@ -699,6 +699,55 @@ test('Websuche: Status beim Suchen, Quellen unter der Antwort, Schalter unter �
   await kontext.close();
 });
 
+test('Code ausführen: Tabelle anhängen, Code und Diagramm in der Antwort, Umgebung beim nächsten Mal, Schalter unter ＋', async () => {
+  const { seite, kontext, fehler } = await neueSeite();
+  await melde(seite, 'ich@test.de', 'geheim-ich');
+  await seite.setInputFiles('#datei', [{ name: 'ausgaben.csv', mimeType: 'text/csv', buffer: Buffer.from('monat,euro\nJan,120\n') }]);
+  await seite.waitForSelector('#anhang-reihe .anhang.datei:has-text("ausgaben.csv")');
+  await seite.waitForSelector('#anhang-reihe .anhang.datei:not(:has-text("lädt hoch"))');
+  assert.match(await seite.textContent('#anhang-reihe .anhang.datei .pdf-zeichen'), /CSV/);
+  const fileId = attrappe.hochgeladen.at(-1).id;
+
+  await frage(seite, 'Rechne die Summe aus');
+  await warteAufAntwort(seite);
+  const k = attrappe.anfragen.at(-1).koerper;
+  assert.deepEqual(k.messages.at(-1).content[0], { type: 'container_upload', file_id: fileId });
+  assert.ok(k.tools.some((t) => t.name === 'code_execution'));
+  await seite.waitForSelector('.von-mir .anhang.datei:has-text("ausgaben.csv")');
+  // Der Code steht zum Aufklappen da, das Diagramm gleich darunter
+  await seite.waitForSelector('.von-claude .code-hinweis summary:has-text("Code ausgeführt")');
+  await seite.click('.von-claude .code-hinweis summary');
+  assert.match(await seite.textContent('.code-hinweis'), /print\(6\*7\)/);
+  assert.match(await seite.textContent('.code-hinweis .code-ausgabe'), /42/);
+  await seite.waitForSelector('.von-claude .code-bild img[src^="data:image/png;base64,"]');
+  // Am Handy läuft der Code im Kasten seitlich, nicht die ganze Seite
+  await seite.setViewportSize({ width: 360, height: 700 });
+  assert.ok(await seite.evaluate(() => document.documentElement.scrollWidth <= 360));
+  if (process.env.BILD) await seite.screenshot({ path: `${process.env.BILD}/code.png` });
+  await seite.setViewportSize({ width: 1100, height: 800 });
+
+  // Nach dem Neuladen noch da, und die nächste Frage nutzt dieselbe Umgebung
+  await seite.reload();
+  await seite.click('.eintrag-knopf:has-text("Rechne die Summe aus")');
+  await seite.waitForSelector('.von-claude .code-bild img');
+  await frage(seite, 'Und noch einmal?');
+  await warteAufAntwort(seite);
+  assert.equal(attrappe.anfragen.at(-1).koerper.container, 'container_test1');
+
+  // Ausschalten unter ＋
+  await seite.click('#knopf-plus');
+  await seite.click('#plusmenue [data-act=code-umschalten]');
+  await seite.waitForSelector('#plusmenue [data-act=code-umschalten][aria-checked=false]');
+  await seite.click('#verlauf');
+  await seite.locator('[data-act=neu]:visible').first().click();
+  await frage(seite, 'Rechne ohne Code');
+  await warteAufAntwort(seite);
+  assert.equal(attrappe.anfragen.at(-1).koerper.tools.some((t) => t.name === 'code_execution'), false);
+  assert.equal(await seite.locator('.code-hinweis').count(), 0);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
 test('Gedächtnis: „Merk dir“ speichert, neue Gespräche wissen es, in den Einstellungen vergessen', async () => {
   const { seite, kontext, fehler } = await neueSeite();
   await melde(seite, 'ich@test.de', 'geheim-ich');
@@ -867,7 +916,7 @@ test('Neuigkeit: einmal nach dem Öffnen, „Los geht’s“ schließt es, danac
     };
   }));
   await seite.reload();
-  await seite.waitForSelector('#neuigkeit[open]:has-text("wie Claude aufgebaut")');
+  await seite.waitForSelector('#neuigkeit[open]:has-text("Code ausführen")');
   await seite.click('#neuigkeit button[value=ok]');
   await seite.waitForSelector('#neuigkeit:not([open])', { state: 'attached' });
   await seite.click('.leiste-fuss [data-act=einstellungen]');
