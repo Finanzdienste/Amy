@@ -422,6 +422,28 @@ async function kostenMerken(env: Umgebung, nutzer: string, modell: string, usd: 
   }
 }
 
+/* ---------- Wann die App benutzt wird (Tabelle fragmal_nutzung) ---------- */
+
+/* Tobi, 17.12.2026: „ich will sehen können zu welchen Uhrzeiten Amy die KI app
+ * nutzt“. Je angemeldeter Anfrage eine Zeile: Zeit, Nutzer und ob die App
+ * geöffnet wurde (art "offen", die Abfrage des Guthabens beim Start und beim
+ * Zurückkommen) oder eine Frage kam (art "frage"). Kein Text, kein Modell,
+ * keine Datei. Tobis Übersicht „Meine Apps“ liest daraus die Uhrzeiten; in der
+ * App steht, dass er das sieht (Neuigkeit „nutzung-1“, Einstellungen). */
+async function nutzungMerken(env: Umgebung, nutzer: string, art: "offen" | "frage") {
+  if (!env.secretKey) return;
+  try {
+    const antwort = await fetch(`${env.supabaseUrl}/rest/v1/fragmal_nutzung`, {
+      method: "POST",
+      headers: { ...datenbankKoepfe(env), Prefer: "return=minimal" },
+      body: JSON.stringify({ nutzer, art }),
+    });
+    if (!antwort.ok) console.error(`Nutzung merken: HTTP ${antwort.status}`);
+  } catch (fehler) {
+    console.error(fehler);
+  }
+}
+
 /* ---------- Gedächtnis (Tabelle fragmal_gedaechtnis) ---------- */
 
 type Erinnerung = { id: number; text: string; zeit: string };
@@ -661,6 +683,10 @@ export function erstelleHandler(env: Umgebung) {
     } catch {
       return json(400, { fehler: "Die Anfrage ist kein gültiges JSON." }, cors);
     }
+
+    // Seit 17.12.2026: wann die App offen war und wann gefragt wurde (nur die Zeit).
+    if (eingabe.art === "verbrauch") await nutzungMerken(env, nutzer.id, "offen");
+    else if (!eingabe.art) await nutzungMerken(env, nutzer.id, "frage");
 
     if (eingabe.art === "gedaechtnis" || eingabe.art === "gedaechtnis-vergessen") {
       try {

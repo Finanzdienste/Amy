@@ -248,6 +248,18 @@ liegt.
   Protokoll. Sie
   merkt sich nur, was jede Antwort gekostet hat (Zeit, Nutzer-ID, Modell,
   Betrag).
+- **Seit 17.12.2026 auch, wann die App benutzt wird** – Tobi: „ich will
+  sehen können zu welchen Uhrzeiten Amy die KI app nutzt“. Je Anfrage an die
+  Funktion eine Zeile in `fragmal_nutzung` (`supabase/sql/nutzung.sql`):
+  Zeit, Nutzer-ID und `offen` (Abfrage des Guthabens beim Start und beim
+  Zurückkommen) oder `frage` (ein Gespräch geht an Claude); kein Text. Tobis
+  Übersicht „Meine Apps“ zeigt daraus die Uhrzeiten. Die App sagt das einmal
+  als Neuigkeit („Gut zu wissen: Tobi sieht die Uhrzeiten“, Kennung
+  `nutzung-1`) und dauerhaft in den Einstellungen unter „Konto“. Geprüft in
+  `tests/funktion.test.mjs` („Nutzung: …“) und `tests/app.test.mjs`
+  („Neuigkeit: …“). `sw.js` bleibt bei v16: Die App lädt zuerst aus dem Netz,
+  und ein neuer Worker hätte beim Aktivieren die Vorräte der anderen Apps
+  unter finanzdienste.github.io gelöscht (README von Meine Apps).
 - Dateien zum Auswerten (CSV, Excel …) liegen bei Anthropic in der Files API,
   damit Claude sie beim Code ausführen lesen kann.
 - Ein Gespräch, das auf dem Handy geführt wurde, ist auf dem Rechner nicht

@@ -62,15 +62,13 @@ const VORGABE = { modell: 'claude-opus-5-5', aufwand: 'medium' };
  * Für die nächste Neuigkeit Kennung und Text ändern. Wer die Einführung
  * gerade erst sieht, bekommt das Fenster nicht. */
 const NEUIGKEIT = {
-  kennung: 'code-1',
-  titel: 'Neu: Claude kann jetzt Code ausführen',
+  kennung: 'nutzung-1',
+  titel: 'Gut zu wissen: Tobi sieht die Uhrzeiten',
   html: `
-    <ul class="einf-liste">
-      <li><strong>Genau rechnen:</strong> Für Rechnungen schreibt Claude ein kleines Programm und führt es aus, statt zu schätzen</li>
-      <li><strong>Tabellen auswerten:</strong> Über ＋ kannst du jetzt auch CSV-, Excel-, JSON- und Textdateien anhängen</li>
-      <li><strong>Diagramme und Dateien:</strong> Was dabei entsteht, steht direkt in der Antwort – Bilder zum Ansehen, Dateien zum Herunterladen</li>
-      <li>Den Code siehst du unter „Code ausgeführt“ zum Aufklappen; ausschalten kannst du es unter ＋</li>
-    </ul>`,
+    <p>Tobi hat eine Übersicht, welche seiner Apps wann benutzt werden. Darin sieht er ab jetzt auch,
+      <strong>zu welchen Uhrzeiten</strong> du Frag mal öffnest und etwas fragst.</p>
+    <p>Was du fragst und was Claude antwortet, sieht er <strong>nicht</strong> – nur die Uhrzeit.
+      Das steht auch unter „Über mich &amp; Einstellungen“.</p>`,
 };
 
 const app = document.getElementById('app');
@@ -1433,6 +1431,8 @@ function oeffneEinstellungen() {
 
       <h3>Konto</h3>
       <p>Angemeldet als ${maskiere(s?.nutzer?.email || '')}</p>
+      <p class="klein" id="tobi-sieht">Tobi sieht in seiner Übersicht, zu welchen Uhrzeiten du Frag mal öffnest
+        und etwas fragst – nicht, was du schreibst oder was Claude antwortet.</p>
       <div class="reihe">
         <button type="button" class="knopf-leise" data-act="einfuehrung">Einführung ansehen</button>
         <button type="button" class="knopf-leise" data-act="abmelden">Abmelden</button>

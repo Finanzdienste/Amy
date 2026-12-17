@@ -307,6 +307,36 @@ test('Verbrauch: jede Antwort wird mit ihren Kosten gemerkt, ohne Inhalt, und in
   }
 });
 
+test('Nutzung: Öffnen und Fragen werden mit Uhrzeit gemerkt, nur Zeit, Nutzer und Art (17.12.2026)', async () => {
+  const vorher = attrappe.nutzung.length;
+  await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'verbrauch' } });
+  await ereignisse(await post(funktion.url, { token: `tok-${AMY}`, koerper: frageAn('Wann bin ich hier?') }));
+  await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'gedaechtnis' } });
+  const neu = attrappe.nutzung.slice(vorher);
+  assert.deepEqual(neu.map((z) => z.art), ['offen', 'frage'], 'Guthaben = geöffnet, Gespräch = Frage, Gedächtnis zählt nicht');
+  for (const z of neu) {
+    assert.deepEqual(Object.keys(z).sort(), ['art', 'nutzer', 'zeit'], 'kein Text, kein Modell');
+    assert.equal(z.nutzer, AMY);
+  }
+
+  // Wer nicht angemeldet oder nicht freigeschaltet ist, hinterlässt nichts
+  const danach = attrappe.nutzung.length;
+  await post(funktion.url, { token: `tok-${GAST}`, koerper: { art: 'verbrauch' } });
+  await post(funktion.url, { koerper: { art: 'verbrauch' } });
+  await post(funktion.url, { token: 'tok-gefaelscht', koerper: frageAn('Hallo') });
+  assert.equal(attrappe.nutzung.length, danach);
+
+  // Ohne geheimen Schlüssel: nichts gemerkt, die App geht trotzdem
+  const ohne = await starteFunktion({ attrappe: attrappe.url, geheim: '', erlaubt: [AMY], urspruenge: [URSPRUNG] });
+  try {
+    const antwort = await post(ohne.url, { token: `tok-${AMY}`, koerper: { art: 'verbrauch' } });
+    assert.equal(antwort.status, 200);
+    assert.equal(attrappe.nutzung.length, danach);
+  } finally {
+    await ohne.schliessen();
+  }
+});
+
 test('Gedächtnis: Claude merkt sich etwas (eigenes Werkzeug), die Funktion fragt weiter und gibt alle Nachrichten zurück', async () => {
   const vorher = attrappe.anfragen.length;
   const liste = await ereignisse(await post(funktion.url, { token: `tok-${AMY}`, koerper: frageAn('Merk dir, ich trinke lieber Tee als Kaffee') }));
