@@ -83,6 +83,7 @@ export async function starteAttrappe() {
   const anfragen = [];
   const hochgeladen = [];
   const kosten = [];
+  const nutzung = []; // { nutzer, art, zeit }
   const gedaechtnis = []; // { id, nutzer, text, zeit }
   let gedaechtnisId = 0;
   const modellAbfragen = [];
@@ -189,6 +190,12 @@ export async function starteAttrappe() {
           json(200, weg);
           return;
         }
+      }
+      if (url.pathname === '/rest/v1/fragmal_nutzung' && req.method === 'POST') {
+        nutzung.push({ ...daten, zeit: new Date().toISOString() });
+        res.writeHead(201);
+        res.end();
+        return;
       }
       if (url.pathname === '/rest/v1/fragmal_kosten' && req.method === 'POST') {
         kosten.push({ ...daten, zeit: new Date().toISOString() });
@@ -420,6 +427,7 @@ export async function starteAttrappe() {
     anfragen,
     hochgeladen,
     kosten,
+    nutzung,
     gedaechtnis,
     modellAbfragen,
     netz,

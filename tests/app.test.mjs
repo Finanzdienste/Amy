@@ -932,11 +932,13 @@ test('Neuigkeit: einmal nach dem Öffnen, „Los geht’s“ schließt es, danac
     };
   }));
   await seite.reload();
-  await seite.waitForSelector('#neuigkeit[open]:has-text("Code ausführen")');
+  await seite.waitForSelector('#neuigkeit[open]:has-text("Tobi sieht die Uhrzeiten")');
+  assert.match(await seite.locator('#neuigkeit').innerText(), /nur die Uhrzeit/);
   await seite.click('#neuigkeit button[value=ok]');
   await seite.waitForSelector('#neuigkeit:not([open])', { state: 'attached' });
   await seite.click('.leiste-fuss [data-act=einstellungen]');
   await seite.waitForSelector('#einstellungen[open] #wahl-modell');
+  assert.match(await seite.locator('#tobi-sieht').innerText(), /zu welchen Uhrzeiten.*nicht, was du schreibst/s);
   const angebot = await seite.$$eval('#wahl-modell option', (o) => o.map((x) => x.value));
   assert.deepEqual(angebot, ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8']);
   await seite.selectOption('#wahl-modell', 'claude-sonnet-5-5');
