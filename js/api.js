@@ -49,7 +49,12 @@ export async function frage({ token, kontext, nachrichten, container, signal, be
         apikey: KONFIG.publishableKey,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ kontext, nachrichten, ...(container ? { container } : {}) }),
+      // Endet das Gespräch mit einer angefangenen Antwort (Pause im
+      // Hintergrund), macht Claude dort weiter.
+      body: JSON.stringify({
+        kontext, nachrichten, ...(container ? { container } : {}),
+        ...(nachrichten.at(-1)?.role === 'assistant' ? { fortsetzen: true } : {}),
+      }),
       signal,
     });
   } catch (fehler) {
@@ -68,6 +73,12 @@ export async function frage({ token, kontext, nachrichten, container, signal, be
     const fehler = new Error(text);
     fehler.status = antwort.status;
     throw fehler;
+  }
+
+  // Viel Aufwand: Die Funktion legt einen Auftrag im Hintergrund an und
+  // antwortet gleich mit { hintergrund: Nummer } statt mit einem Strom.
+  if ((antwort.headers.get('content-type') || '').includes('application/json')) {
+    return await antwort.json();
   }
 
   const leser = antwort.body.getReader();
@@ -96,6 +107,35 @@ export async function frage({ token, kontext, nachrichten, container, signal, be
   }
   if (!fertig) throw new Error('Die Verbindung ist mitten in der Antwort abgerissen.');
   return fertig;
+}
+
+/* Wie weit ein Auftrag im Hintergrund ist: { status: 'laeuft' }, 'fertig'
+ * oder 'weiter' (mit allem wie „fertig“ im Antwortstrom) oder 'fehler'.
+ * Mit art 'hintergrund-abbrechen' wird er abgebrochen. Ohne Netz wirft es. */
+export async function hintergrundAbfragen({ token, stapel, art = 'hintergrund', signal }) {
+  let antwort;
+  try {
+    antwort = await fetch(KONFIG.funktionUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: KONFIG.publishableKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ art, stapel }),
+      signal,
+    });
+  } catch {
+    if (signal?.aborted) throw new Abbruch('abgebrochen');
+    throw new Error('Keine Verbindung.');
+  }
+  const daten = await antwort.json().catch(() => ({}));
+  if (!antwort.ok) {
+    const fehler = new Error(daten.fehler || `Fehler ${antwort.status}`);
+    fehler.status = antwort.status;
+    throw fehler;
+  }
+  return daten;
 }
 
 /* Wie viel vom monatlichen API-Guthaben diese App schon verbraucht hat (alle

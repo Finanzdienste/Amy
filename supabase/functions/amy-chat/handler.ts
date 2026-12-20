@@ -172,6 +172,21 @@ export const HELFER = {
   strict: true,
 };
 
+/*
+ * Im Hintergrund: Supabase beendet eine Funktion nach 150 Sekunden (kostenloser
+ * Tarif), auch mitten in einer Antwort. Mit viel Aufwand („Sehr hoch“,
+ * „Maximal“) braucht Claude oft länger, besonders Fable bei langen Texten
+ * (Amy, 18.12.2026: „3 mal Verbindung mitten in der Antwort abgebrochen“).
+ * Diese Anfragen gehen deshalb über Anthropics Stapel-Schnittstelle (Message
+ * Batches): ohne Zeitgrenze und zum halben Preis, aber ohne Live-Text. Die
+ * Funktion legt den Auftrag an und antwortet sofort mit seiner Nummer; die
+ * App fragt dann alle paar Sekunden nach (art "hintergrund"), auch nach einem
+ * Neustart. Ein Stapel kennt kein fallbacks und keine Ultracode-Helfer.
+ */
+export const HINTERGRUND_AUFWAENDE = ["xhigh", "max"];
+export const STAPEL_RABATT = 0.5;
+export const BETAS_STAPEL = BETAS.filter((b) => !b.startsWith("server-side-fallback"));
+
 /* Code ausführen: Claude rechnet und wertet Dateien in einer abgeschotteten
  * Umgebung bei Anthropic aus (Python mit pandas, matplotlib usw., ohne
  * Internet). Zusammen mit der Websuche kostet das nichts extra, sonst
@@ -284,12 +299,13 @@ export const AUFWAENDE = ["low", "medium", "high", "xhigh", "max"];
 export function einstellungenAus(kontext: Kontext) {
   const wahl = MODELLE[kontext.modell ?? ""] ?? MODELLE[MODELL];
   const aufwand = AUFWAENDE.includes(kontext.aufwand ?? "") ? kontext.aufwand! : "medium";
+  const hintergrund = HINTERGRUND_AUFWAENDE.includes(aufwand);
   return {
-    modell: wahl.modell, aufwand, berater: false,
+    modell: wahl.modell, aufwand, berater: false, hintergrund,
     websuche: kontext.websuche !== false,
     code: kontext.code !== false,
     gedaechtnis: kontext.gedaechtnisAn !== false,
-    ultracode: kontext.ultracode === true && !wahl.aelter,
+    ultracode: kontext.ultracode === true && !wahl.aelter && !hintergrund,
   };
 }
 
@@ -406,6 +422,20 @@ export function abrechnungsBeginn(jetzt: Date, tag = 1): Date {
  * Authorization erwartet Supabase ein JWT. */
 function datenbankKoepfe(env: Umgebung): Record<string, string> {
   return { apikey: env.secretKey!, "Content-Type": "application/json" };
+}
+
+/* Kosten eines Stapel-Auftrags genau einmal aufschreiben, auch wenn die App
+ * mehrmals nachfragt (Spalte stapel ist eindeutig). true, wenn es das erste
+ * Mal war; ohne Tabelle (Tests ohne Schlüssel) immer true. */
+async function stapelKostenMerken(env: Umgebung, nutzer: string, modell: string, usd: number, stapel: string): Promise<boolean> {
+  if (!env.secretKey) return true;
+  const antwort = await fetch(`${env.supabaseUrl}/rest/v1/fragmal_kosten?on_conflict=stapel`, {
+    method: "POST",
+    headers: { ...datenbankKoepfe(env), Prefer: "return=representation,resolution=ignore-duplicates" },
+    body: JSON.stringify({ nutzer, modell, usd: Math.round(usd * 1e6) / 1e6, stapel }),
+  });
+  if (!antwort.ok) throw new Error(`Kosten merken: HTTP ${antwort.status}`);
+  return ((await antwort.json()) ?? []).length > 0;
 }
 
 async function kostenMerken(env: Umgebung, nutzer: string, modell: string, usd: number) {
@@ -619,7 +649,93 @@ const MAX_DATEIEN_GESAMT = 20 * 1024 * 1024;
 /* Hochladen zum Auswerten: CSV, Excel und Ähnliches, höchstens 20 MB. */
 const MAX_HOCHLADEN_BYTES = 20 * 1024 * 1024;
 
-function pruefeNachrichten(wert: unknown): Nachricht[] | string {
+/* Was der Code in einer Antwort erzeugt hat, holt die Funktion gleich ab: Die
+ * App zeigt es an und speichert es mit dem Gespräch. */
+async function dateienHolen(client: Anthropic, neue: { role: string; content: unknown[] }[]) {
+  const dateien: Record<string, unknown>[] = [];
+  let gesamt = 0;
+  for (const id of neue.flatMap((n) => n.role === "assistant" ? erzeugteDateien(n.content) : []).slice(0, MAX_DATEIEN)) {
+    try {
+      const meta = await client.files.retrieveMetadata(id);
+      const name = String(meta.filename ?? "datei").split("/").pop() || "datei";
+      const eintrag: Record<string, unknown> = { file_id: id, name, medienTyp: meta.mime_type || "application/octet-stream" };
+      if (Number(meta.size_bytes ?? 0) <= MAX_DATEI_BYTES) {
+        const bytes = new Uint8Array(await (await client.files.download(id)).arrayBuffer());
+        if (bytes.length <= MAX_DATEI_BYTES && gesamt + bytes.length <= MAX_DATEIEN_GESAMT) {
+          eintrag.daten = base64(bytes);
+          gesamt += bytes.length;
+        }
+      }
+      dateien.push(eintrag);
+    } catch (fehler) {
+      console.error(fehler);
+    }
+  }
+  return dateien;
+}
+
+/*
+ * Wie weit ein Stapel-Auftrag ist. Läuft er noch: { status: "laeuft" }. Ist er
+ * fertig, sieht die Antwort aus wie „fertig“ im Antwortstrom, dazu status
+ * "fertig" oder "weiter". "weiter" heißt: Claude hat ein eigenes Werkzeug
+ * benutzt (die Funktion hat es schon ausgeführt) oder pausiert; die App hängt
+ * die Nachrichten an und schickt das Gespräch gleich wieder los.
+ */
+async function hintergrundErgebnis(client: Anthropic, env: Umgebung, nutzer: string, stapel: string): Promise<Record<string, unknown>> {
+  const stand = await client.beta.messages.batches.retrieve(stapel, { betas: BETAS_STAPEL });
+  if (stand.processing_status !== "ended") return { status: "laeuft" };
+  // deno-lint-ignore no-explicit-any
+  let ergebnis: any = null;
+  for await (const zeile of await client.beta.messages.batches.results(stapel, { betas: BETAS_STAPEL })) {
+    ergebnis = zeile.result;
+  }
+  if (ergebnis?.type === "canceled") return { status: "fehler", text: "Abgebrochen." };
+  if (ergebnis?.type === "expired") return { status: "fehler", text: "Der Auftrag hat zu lange gedauert. Bitte noch einmal fragen." };
+  if (ergebnis?.type !== "succeeded") {
+    const text = String(ergebnis?.error?.error?.message ?? "");
+    return { status: "fehler", text: /credit balance/i.test(text) ? "Das API-Guthaben ist für diesen Monat aufgebraucht." : `Die Anfrage wurde abgelehnt: ${text || "unbekannter Fehler"}` };
+  }
+  const nachricht = ergebnis.message;
+  const kosten = kostenUSD(nachricht.usage, nachricht.model) * STAPEL_RABATT;
+  const erstesMal = await stapelKostenMerken(env, nutzer, nachricht.model, kosten, stapel);
+  const neue: { role: string; content: unknown[] }[] = [{ role: "assistant", content: nachricht.content }];
+  const ereignisse: unknown[] = [];
+  let status = "fertig";
+  if (nachricht.stop_reason === "tool_use") {
+    const ergebnisse = [];
+    for (const a of (nachricht.content as { type: string; id: string; name: string; input: Record<string, unknown> }[]).filter((b) => b.type === "tool_use")) {
+      let e: { content: string; is_error?: boolean };
+      try {
+        // Fragt die App ein zweites Mal nach, ist das schon erledigt.
+        e = erstesMal ? await werkzeugAusfuehren(env, nutzer, a, (x) => ereignisse.push(x)) : { content: "Erledigt." };
+      } catch (fehler) {
+        console.error(fehler);
+        e = { content: "Das ging gerade nicht.", is_error: true };
+      }
+      ergebnisse.push({ type: "tool_result", tool_use_id: a.id, ...e });
+    }
+    neue.push({ role: "user", content: ergebnisse });
+    status = "weiter";
+  } else if (nachricht.stop_reason === "pause_turn") {
+    status = "weiter";
+  }
+  const dateien = await dateienHolen(client, neue);
+  const c = nachricht.container as { id?: string; expires_at?: string } | null | undefined;
+  return {
+    status,
+    inhalt: nachricht.content,
+    nachrichten: neue,
+    stop: nachricht.stop_reason,
+    modell: nachricht.model,
+    nutzung: nachricht.usage,
+    rabatt: STAPEL_RABATT,
+    ...(ereignisse.length ? { ereignisse } : {}),
+    ...(c?.id ? { container: c.id, containerBis: c.expires_at ?? null } : {}),
+    ...(dateien.length ? { dateien } : {}),
+  };
+}
+
+function pruefeNachrichten(wert: unknown, fortsetzen = false): Nachricht[] | string {
   if (!Array.isArray(wert) || wert.length === 0) {
     return "Es fehlen die Nachrichten.";
   }
@@ -631,7 +747,7 @@ function pruefeNachrichten(wert: unknown): Nachricht[] | string {
       return "Eine Nachricht hat keinen gültigen Inhalt.";
     }
   }
-  if (wert[0].role !== "user" || wert[wert.length - 1].role !== "user") {
+  if (wert[0].role !== "user" || (wert[wert.length - 1].role !== "user" && !fortsetzen)) {
     return "Das Gespräch muss mit einer Frage beginnen und enden.";
   }
   return wert as Nachricht[];
@@ -686,7 +802,7 @@ export function erstelleHandler(env: Umgebung) {
 
     // Seit 17.12.2026: wann die App offen war und wann gefragt wurde (nur die Zeit).
     if (eingabe.art === "verbrauch") await nutzungMerken(env, nutzer.id, "offen");
-    else if (!eingabe.art) await nutzungMerken(env, nutzer.id, "frage");
+    else if (!eingabe.art && (eingabe as { fortsetzen?: unknown }).fortsetzen !== true) await nutzungMerken(env, nutzer.id, "frage");
 
     if (eingabe.art === "gedaechtnis" || eingabe.art === "gedaechtnis-vergessen") {
       try {
@@ -717,6 +833,24 @@ export function erstelleHandler(env: Umgebung) {
           "Der API-Schlüssel fehlt noch. Er gehört als Secret ANTHROPIC_API_KEY in die Supabase-Funktion.",
       }, cors);
     }
+    if (eingabe.art === "hintergrund" || eingabe.art === "hintergrund-abbrechen") {
+      const stapel = String((eingabe as { stapel?: unknown }).stapel ?? "");
+      if (!/^msgbatch_[A-Za-z0-9]+$/.test(stapel)) return json(400, { fehler: "Unbekannter Auftrag." }, cors);
+      try {
+        if (eingabe.art === "hintergrund-abbrechen") {
+          await client.beta.messages.batches.cancel(stapel, { betas: BETAS_STAPEL });
+          return json(200, { status: "abgebrochen" }, cors);
+        }
+        return json(200, await hintergrundErgebnis(client, env, nutzer.id, stapel), cors);
+      } catch (fehler) {
+        console.error(fehler);
+        if (fehler instanceof Anthropic.NotFoundError) {
+          return json(200, { status: "fehler", text: "Den Auftrag gibt es nicht mehr. Bitte noch einmal fragen." }, cors);
+        }
+        return json(502, { fehler: fehlerText(fehler) }, cors);
+      }
+    }
+
     if (eingabe.art === "datei-hochladen") {
       const d = eingabe as { name?: unknown; medienTyp?: unknown; daten?: unknown };
       const name = String(d.name ?? "Datei").replace(/[\\/]/g, "_").slice(0, 200) || "Datei";
@@ -740,7 +874,7 @@ export function erstelleHandler(env: Umgebung) {
       }
     }
 
-    const geprueft = pruefeNachrichten(eingabe.nachrichten);
+    const geprueft = pruefeNachrichten(eingabe.nachrichten, (eingabe as { fortsetzen?: unknown }).fortsetzen === true);
     if (typeof geprueft === "string") {
       return json(400, { fehler: geprueft }, cors);
     }
@@ -770,8 +904,7 @@ export function erstelleHandler(env: Umgebung) {
     let containerBis: string | null = null;
     const system = [{ type: "text", text: systemText(eingabe.kontext ?? {}, wahl) }];
     const werkzeuge = werkzeugeFuer(wahl);
-    const anfrage = (verlauf: unknown[]) =>
-      client.beta.messages.stream({
+    const parameter = (verlauf: unknown[]) => ({
         model: wahl.modell,
         max_tokens: 64000,
         // deno-lint-ignore no-explicit-any
@@ -793,9 +926,25 @@ export function erstelleHandler(env: Umgebung) {
         // Die nächste Frage im selben Gespräch kostet dann für den bekannten
         // Teil nur einen Bruchteil.
         cache_control: { type: "ephemeral" },
-        betas: BETAS,
-        fallbacks: "default",
       });
+    const anfrage = (verlauf: unknown[]) =>
+      // deno-lint-ignore no-explicit-any
+      client.beta.messages.stream({ ...parameter(verlauf), betas: BETAS, fallbacks: "default" } as any);
+
+    // Viel Aufwand: als Stapel-Auftrag im Hintergrund, die App fragt nach.
+    if (wahl.hintergrund) {
+      try {
+        const stapel = await client.beta.messages.batches.create({
+          // deno-lint-ignore no-explicit-any
+          requests: [{ custom_id: "antwort", params: parameter(nachrichten) as any }],
+          betas: BETAS_STAPEL,
+        });
+        return json(200, { hintergrund: stapel.id }, cors);
+      } catch (fehler) {
+        console.error(fehler);
+        return json(502, { fehler: fehlerText(fehler) }, cors);
+      }
+    }
 
     // Ultracode: jeder Helfer ist eine eigene Anfrage an dasselbe Modell.
     const helferAbbruch = new AbortController();
@@ -961,25 +1110,7 @@ export function erstelleHandler(env: Umgebung) {
           const nutzung = nutzungen.length === 1 ? nutzungen[0] : nutzungen;
           // Was der Code erzeugt hat, holt die Funktion gleich ab: Die App
           // zeigt es an und speichert es mit dem Gespräch.
-          const dateien = [];
-          let gesamt = 0;
-          for (const id of neue.flatMap((n) => n.role === "assistant" ? erzeugteDateien(n.content) : []).slice(0, MAX_DATEIEN)) {
-            try {
-              const meta = await client.files.retrieveMetadata(id);
-              const name = String(meta.filename ?? "datei").split("/").pop() || "datei";
-              const eintrag: Record<string, unknown> = { file_id: id, name, medienTyp: meta.mime_type || "application/octet-stream" };
-              if (Number(meta.size_bytes ?? 0) <= MAX_DATEI_BYTES) {
-                const bytes = new Uint8Array(await (await client.files.download(id)).arrayBuffer());
-                if (bytes.length <= MAX_DATEI_BYTES && gesamt + bytes.length <= MAX_DATEIEN_GESAMT) {
-                  eintrag.daten = base64(bytes);
-                  gesamt += bytes.length;
-                }
-              }
-              dateien.push(eintrag);
-            } catch (fehler) {
-              console.error(fehler);
-            }
-          }
+          const dateien = await dateienHolen(client, neue);
           sende({
             t: "fertig",
             inhalt: neue.at(-1)?.role === "assistant" ? neue.at(-1)!.content : [],
