@@ -79,6 +79,36 @@ function letzteFrage(nachrichten) {
   return n.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
 }
 
+/* Die Antwort eines Stapel-Auftrags: „brief“ legt ein Artefakt an (danach
+ * Text), „pause“ pausiert einmal, sonst Text mit Gedanken. */
+let stapelNr = 0;
+function stapelAntwort(s) {
+  const p = s.params;
+  const frage = letzteFrage(p.messages);
+  const letzte = p.messages.at(-1);
+  const nachWerkzeug = letzte.role === 'user' && Array.isArray(letzte.content) && letzte.content.some((b) => b.type === 'tool_result');
+  const fortsetzung = letzte.role === 'assistant';
+  const hat = (name) => (p.tools || []).some((t) => t.name === name);
+  const nr = ++stapelNr;
+  const nutzung = { input_tokens: 1000, output_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, service_tier: 'batch' };
+  const basis = { id: `msg_stapel${nr}`, type: 'message', role: 'assistant', model: p.model, stop_sequence: null, usage: nutzung };
+  if (/brief/i.test(frage) && hat('artefakt') && !nachWerkzeug) {
+    return { ...basis, stop_reason: 'tool_use', content: [
+      { type: 'text', text: 'Ich schreibe den Brief.' },
+      { type: 'tool_use', id: `toolu_stapel${nr}`, name: 'artefakt', input: { titel: 'Brief im Hintergrund', art: 'dokument', sprache: '', inhalt: '# Brief\n\nHallo.' } }] };
+  }
+  if (/merk dir/i.test(frage) && hat('erinnerung') && !nachWerkzeug) {
+    return { ...basis, stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: `toolu_stapel${nr}`, name: 'erinnerung', input: { aktion: 'merken', text: frage.replace(/.*merk dir,?\s*/i, '') } }] };
+  }
+  if (/pause/i.test(frage) && !fortsetzung) {
+    return { ...basis, stop_reason: 'pause_turn', content: [{ type: 'text', text: 'Erster Teil. ' }] };
+  }
+  return { ...basis, stop_reason: 'end_turn', content: [
+    { type: 'thinking', thinking: 'Gründlich überlegt.', signature: `sig-stapel${nr}` },
+    { type: 'text', text: `Antwort aus dem Hintergrund ${nr}. Du hast gefragt: ${frage}` }] };
+}
+
 export async function starteAttrappe() {
   const anfragen = [];
   const hochgeladen = [];
@@ -90,6 +120,10 @@ export async function starteAttrappe() {
   const netz = new Map();
   const netzAbrufe = [];
   let zaehler = 0;
+  // Stapel-Aufträge (Message Batches): id → { params, abfragen, abgebrochen }.
+  // Ein Auftrag gilt nach `stapelRunden` Abfragen als fertig.
+  const stapel = new Map();
+  const steuerung = { stapelRunden: 1 };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -198,6 +232,17 @@ export async function starteAttrappe() {
         return;
       }
       if (url.pathname === '/rest/v1/fragmal_kosten' && req.method === 'POST') {
+        // Stapel-Aufträge: eindeutige Spalte stapel, doppelte werden übergangen
+        if (url.searchParams.get('on_conflict') === 'stapel') {
+          if (kosten.some((k) => k.stapel === daten.stapel)) {
+            json(201, []);
+            return;
+          }
+          const zeile = { ...daten, zeit: new Date().toISOString() };
+          kosten.push(zeile);
+          json(201, [zeile]);
+          return;
+        }
         kosten.push({ ...daten, zeit: new Date().toISOString() });
         res.writeHead(201);
         res.end();
@@ -244,6 +289,41 @@ export async function starteAttrappe() {
     if (url.pathname === '/v1/files/file_bild1/content') {
       res.writeHead(200, { 'Content-Type': 'image/png' });
       res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'));
+      return;
+    }
+
+    // Message Batches: anlegen, Stand, Ergebnis, abbrechen
+    if (url.pathname === '/v1/messages/batches' && req.method === 'POST') {
+      const koerper = JSON.parse(roh);
+      const id = `msgbatch_test${stapel.size + 1}`;
+      stapel.set(id, { id, params: koerper.requests[0].params, koepfe: req.headers, abfragen: 0, abgebrochen: false });
+      json(200, { id, type: 'message_batch', processing_status: 'in_progress', request_counts: { processing: 1, succeeded: 0, errored: 0, canceled: 0, expired: 0 }, created_at: new Date().toISOString(), results_url: null });
+      return;
+    }
+    const stapelPfad = url.pathname.match(/^\/v1\/messages\/batches\/(msgbatch_\w+)(\/results|\/cancel)?$/);
+    if (stapelPfad) {
+      const s = stapel.get(stapelPfad[1]);
+      if (!s) {
+        json(404, { type: 'error', error: { type: 'not_found_error', message: 'not found' } });
+        return;
+      }
+      if (stapelPfad[2] === '/cancel') {
+        s.abgebrochen = true;
+        json(200, { id: s.id, type: 'message_batch', processing_status: 'canceling' });
+        return;
+      }
+      if (stapelPfad[2] === '/results') {
+        res.writeHead(200, { 'Content-Type': 'application/binary' });
+        res.end(`${JSON.stringify({ custom_id: 'antwort', result: s.abgebrochen ? { type: 'canceled' } : { type: 'succeeded', message: stapelAntwort(s) } })}\n`);
+        return;
+      }
+      const fertig = s.abgebrochen || ++s.abfragen >= steuerung.stapelRunden;
+      json(200, {
+        id: s.id, type: 'message_batch', processing_status: fertig ? 'ended' : 'in_progress',
+        request_counts: { processing: fertig ? 0 : 1, succeeded: fertig ? 1 : 0, errored: 0, canceled: 0, expired: 0 },
+        created_at: new Date().toISOString(),
+        results_url: fertig ? `http://${req.headers.host}/v1/messages/batches/${s.id}/results` : null,
+      });
       return;
     }
 
@@ -425,6 +505,8 @@ export async function starteAttrappe() {
   return {
     url: `http://127.0.0.1:${port}`,
     anfragen,
+    stapel,
+    steuerung,
     hochgeladen,
     kosten,
     nutzung,

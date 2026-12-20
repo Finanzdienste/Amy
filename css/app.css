@@ -2218,3 +2218,10 @@ svg {
 .menue-karte .menue-wert + .pfeil {
   margin-left: 0;
 }
+
+/* Antwort im Hintergrund (viel Aufwand) */
+.hintergrund-hinweis {
+  margin: 0.4rem 0 0;
+  color: var(--text-leise);
+  max-width: 34rem;
+}

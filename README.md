@@ -179,6 +179,19 @@ Einige Einzelheiten haben Gründe, die man dem Code nicht ansieht:
   Opus 4.8). Dasselbe steht unter „Über mich & Einstellungen“; Aufwand von „Niedrig“ bis „Maximal“ (Vorgabe „Mittel“). Die
   Wahl wird mit dem Gespräch festgehalten wie „Über mich“ und gilt ab dem
   nächsten neuen Gespräch. Die Funktion prüft beides gegen eine feste Liste.
+- **Viel Aufwand läuft im Hintergrund.** Mit „Sehr hoch“ und „Maximal“ geht
+  die Frage über Anthropics Stapel-Schnittstelle (Message Batches): ohne
+  Zeitgrenze und zum halben Preis, aber ohne Live-Text. Die Funktion legt den
+  Auftrag an und antwortet sofort mit seiner Nummer; die App merkt sie sich
+  im Gespräch, zeigt „arbeitet im Hintergrund“ und fragt alle 10 Sekunden
+  nach (`art: "hintergrund"`), auch nach einem Neustart und ohne Netz, bis
+  die Antwort da ist. Benutzt Claude ein eigenes Werkzeug (Gedächtnis,
+  Artefakt) oder pausiert, führt die Funktion es aus und die App schickt das
+  Gespräch gleich wieder los. „Stopp“ bricht den Auftrag ab. Die Kosten
+  zählen einmal (Spalte `stapel` in `fragmal_kosten`,
+  `supabase/sql/kosten-stapel.sql`). Ultracode und das Ausweichmodell gibt es
+  dabei nicht. Anlass: Amy, 18.12.2026 – Fable mit sehr hohem Aufwand brach
+  dreimal nach 150 Sekunden ab.
 - **API-Guthaben in Prozent.** Unten in der Gesprächsliste und in den
   Einstellungen steht, wie viel vom monatlichen API-Guthaben schon weg ist.
   Die Funktion schreibt nach jeder Antwort auf, was sie ungefähr gekostet hat
@@ -268,8 +281,10 @@ liegt.
 ## Grenzen
 
 - **Laufzeit:** Supabase beendet eine Funktion im kostenlosen Tarif nach 150
-  Sekunden. Eine sehr lange Antwort kann deshalb mittendrin abbrechen. Was
-  bis dahin angekommen ist, bleibt stehen, und „weiter“ setzt fort.
+  Sekunden (am 20.12.2026 nachgemessen). Bei Aufwand bis „Hoch“ kann eine
+  sehr lange Antwort deshalb mittendrin abbrechen; was bis dahin angekommen
+  ist, bleibt stehen, und „weiter“ setzt fort. „Sehr hoch“ und „Maximal“
+  laufen im Hintergrund ohne diese Grenze.
 - **Kein Internet:** Claude kann in dieser App nichts nachschlagen und weiß
   das auch.
 

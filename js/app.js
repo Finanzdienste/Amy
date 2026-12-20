@@ -9,7 +9,7 @@
  */
 
 import { anmelden, abmelden, gueltigesToken, sitzung } from './auth.js';
-import { Abbruch, dateiHochladen, frage, gedaechtnis, textAus, verbrauchHolen } from './api.js';
+import { Abbruch, dateiHochladen, frage, gedaechtnis, hintergrundAbfragen, textAus, verbrauchHolen } from './api.js';
 import { markdownZuHtml, maskiere } from './markdown.js';
 import { alsDollar, kostenUSD } from './kosten.js';
 import { AnhangFehler, DATEN_ENDUNGEN, GRENZEN, anhaengeAus, anhangLesen, datenUrl, endungAus, inhaltMit, projektDateiLesen } from './anhaenge.js';
@@ -21,7 +21,7 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '16';
+export const FASSUNG = '17';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -53,9 +53,13 @@ const AUFWAENDE = {
   low: { name: 'Niedrig', text: 'Schnelle, kurze Antworten mit wenig Nachdenken.' },
   medium: { name: 'Mittel (empfohlen)', text: 'Für die meisten Gespräche genau richtig.' },
   high: { name: 'Hoch', text: 'Denkt gründlicher nach, dauert etwas länger.' },
-  xhigh: { name: 'Sehr hoch', text: 'Für schwierige Aufgaben. Kann eine Weile dauern.' },
-  max: { name: 'Maximal', text: 'So gründlich wie möglich. Kann mehrere Minuten dauern und bei sehr langen Antworten abbrechen.' },
+  xhigh: { name: 'Sehr hoch', text: 'Für schwierige Aufgaben. Läuft im Hintergrund ohne Zeitlimit, die Antwort kommt nach ein paar Minuten auf einmal.' },
+  max: { name: 'Maximal', text: 'So gründlich wie möglich. Läuft im Hintergrund ohne Zeitlimit, die Antwort kommt nach ein paar Minuten auf einmal.' },
 };
+/* Mit so viel Aufwand arbeitet Claude im Hintergrund (Supabase bricht sonst
+ * nach 150 Sekunden ab). Die App fragt alle paar Sekunden nach. */
+const HINTERGRUND = new Set(['xhigh', 'max']);
+const HINTERGRUND_TAKT = Number(globalThis.HINTERGRUND_TAKT_MS) || 10_000;
 const VORGABE = { modell: 'claude-opus-5-5', aufwand: 'medium' };
 
 /* Was neu ist: einmal je Konto und Gerät als kleines Fenster nach dem Öffnen.
@@ -184,7 +188,10 @@ function zeigeAnmeldung(meldung = '') {
 }
 
 async function abgemeldet(meldung) {
-  for (const lauf of zustand.laeufe.values()) lauf.ctrl.abort();
+  for (const lauf of zustand.laeufe.values()) {
+    lauf.abmelden = true;
+    lauf.ctrl.abort();
+  }
   await abmelden();
   Object.assign(zustand, { gespraeche: [], aktuell: null, laeufe: new Map(), hinweis: null, ueberMich: '' });
   zeigeAnmeldung(meldung);
@@ -343,6 +350,8 @@ async function zeigeApp() {
   zeichneListe();
   zeichneGespraech({ ansEnde: true });
   ladeGuthaben({ sofort: true });
+  // Aufträge, die noch im Hintergrund laufen (App war zu), wieder abholen
+  for (const g of zustand.gespraeche) if (g.hintergrund && !zustand.laeufe.has(g.id)) antwortHolen(g);
   if (!eingefuehrt) fuehreEin();
   else if (neuigkeit !== NEUIGKEIT.kennung) zeigeNeuigkeit();
   else if (!grob) feld.focus();
@@ -731,7 +740,19 @@ function laufHier() {
   return zustand.aktuell ? zustand.laeufe.get(zustand.aktuell.id) : undefined;
 }
 
+function minutenSeit(seit) {
+  const min = Math.floor((Date.now() - seit) / 60_000);
+  return min < 1 ? 'gerade eben' : min === 1 ? 'seit 1 Minute' : `seit ${min} Minuten`;
+}
+
 function laufendHtml(l) {
+  if (l.hintergrund) {
+    return `<div class="nachricht von-claude laufend" id="laufend">
+      <div class="denkt" role="status"><span></span><span></span><span></span>
+        <em>arbeitet im Hintergrund · ${minutenSeit(l.hintergrund)}${l.ohneNetz ? ' · wartet auf Netz' : ''}</em></div>
+      <p class="klein hintergrund-hinweis">Bei so viel Aufwand rechnet Claude ohne Zeitlimit und schickt die Antwort
+        auf einmal, meist nach ein paar Minuten. Du kannst die App solange schließen.</p></div>`;
+  }
   const zustandText = l.helfer ? `arbeitet mit ${l.helfer} Helfern${l.helferFertig ? ` (${l.helferFertig} fertig)` : ''}`
     : l.werkzeug === 'artefakt' ? 'erstellt ein Artefakt'
     : l.werkzeug === 'rechnet' ? 'führt Code aus'
@@ -971,9 +992,10 @@ function aktuelleWahl() {
   };
 }
 
-/* Ultracode gibt es wie bei Claude nur mit den aktuellen Modellen. */
-function ultracodeMoeglich(modell) {
-  return !MODELLE[modell]?.aelter;
+/* Ultracode gibt es wie bei Claude nur mit den aktuellen Modellen, und nicht
+ * im Hintergrund (da arbeiten keine Helfer mit). */
+function ultracodeMoeglich(modell, aufwand) {
+  return !MODELLE[modell]?.aelter && !HINTERGRUND.has(aufwand);
 }
 
 const akt0 = (e) => e.target.closest('[data-act]')?.dataset.act;
@@ -1033,7 +1055,7 @@ function zeichneModellmenue(offen) {
   const alle = Object.entries(MODELLE);
   // Ist ein älteres Modell gewählt, steht „Weitere Modelle“ gleich offen
   const weitereOffen = zustand.weitereOffen ?? Boolean(MODELLE[modell]?.aelter);
-  const uc = ultracodeMoeglich(modell);
+  const uc = ultracodeMoeglich(modell, aufwand);
   // Wie bei Claude: Titel mit ✕, dann Karten für Modelle, Aufwand, Ultracode und weitere Modelle
   menue.innerHTML = `
     <div class="menue-griff" aria-hidden="true"></div>
@@ -1181,9 +1203,12 @@ async function antwortHolen(g) {
     return;
   }
 
+  let weiter = false;
   if (token) {
     try {
-      const fertig = await frage({
+      // Läuft schon ein Auftrag im Hintergrund (etwa nach einem Neustart),
+      // gleich dort nachfragen.
+      let fertig = g.hintergrund ? { hintergrund: g.hintergrund.stapel } : await frage({
         token,
         kontext: g.kontext,
         nachrichten: g.nachrichten,
@@ -1209,6 +1234,16 @@ async function antwortHolen(g) {
           zeichneLaufendBald();
         },
       });
+      if (fertig.hintergrund) {
+        if (!g.hintergrund) {
+          g.hintergrund = { stapel: fertig.hintergrund, seit: Date.now() };
+          if (gibtEs(g)) await merke(g);
+        }
+        fertig = await imHintergrund(g, lauf);
+        delete g.hintergrund;
+        weiter = fertig.status === 'weiter';
+        if ((fertig.ereignisse || []).some((e) => e.t === 'gemerkt' || e.t === 'vergessen')) ladeGedaechtnis();
+      }
       if (Array.isArray(fertig.nachrichten) && fertig.nachrichten.length) {
         // Mit eigenen Werkzeugen (Gedächtnis, Artefakt) mehrere Nachrichten
         const vorher = g.nachrichten.length;
@@ -1228,7 +1263,7 @@ async function antwortHolen(g) {
           if (d?.file_id) g.dateien[d.file_id] = { name: String(d.name || 'datei'), medienTyp: String(d.medienTyp || ''), ...(d.daten ? { daten: d.daten } : {}) };
         }
       }
-      g.verbrauch.push({ zeit: Date.now(), usd: kostenUSD(fertig.nutzung, fertig.modell) });
+      g.verbrauch.push({ zeit: Date.now(), usd: kostenUSD(fertig.nutzung, fertig.modell) * (fertig.rabatt || 1) });
       ladeGuthaben();
       if (fertig.stop === 'max_tokens') {
         zustand.hinweis = { id: g.id, text: 'Die Antwort war zu lang und wurde abgeschnitten. Schreib „weiter“, dann setzt Claude fort.' };
@@ -1236,6 +1271,12 @@ async function antwortHolen(g) {
         zustand.hinweis = { id: g.id, text: 'Diese Anfrage wurde aus Sicherheitsgründen nicht beantwortet.' };
       }
     } catch (fehler) {
+      // Ein Auftrag im Hintergrund: Bei „Stopp“ oder Löschen abbrechen, beim
+      // Abmelden weiterlaufen lassen (er kommt nach der Anmeldung an).
+      if (g.hintergrund && !(fehler instanceof Abbruch && lauf.abmelden)) {
+        if (fehler instanceof Abbruch) hintergrundAbbrechen(g.hintergrund.stapel);
+        delete g.hintergrund;
+      }
       // Was bis dahin angekommen ist, bleibt als Antwort stehen.
       const teil = lauf.text.trim();
       if (teil) g.nachrichten.push({ role: 'assistant', content: [{ type: 'text', text: lauf.text }] });
@@ -1260,8 +1301,52 @@ async function antwortHolen(g) {
   if (zustand.laeufe.get(g.id) === lauf) zustand.laeufe.delete(g.id);
   if (!gibtEs(g)) return;
   await merke(g);
+  // Werkzeug benutzt oder pausiert: gleich weiter im Hintergrund
+  if (weiter) {
+    antwortHolen(g);
+    return;
+  }
   if (zustand.aktuell?.id === g.id) zeichneGespraech();
   if (!document.hidden) nachholen();
+}
+
+/* Fragt alle paar Sekunden nach, bis der Auftrag fertig ist. Ohne Netz oder
+ * wenn der Server hakt, einfach weiter warten. */
+async function imHintergrund(g, lauf) {
+  lauf.hintergrund = g.hintergrund.seit;
+  for (;;) {
+    if (lauf.ctrl.signal.aborted) throw new Abbruch('abgebrochen');
+    let stand = null;
+    try {
+      const token = await gueltigesToken();
+      if (token === null) throw Object.assign(new Error('Die Anmeldung ist abgelaufen. Bitte neu anmelden.'), { status: 401 });
+      stand = await hintergrundAbfragen({ token, stapel: g.hintergrund.stapel, signal: lauf.ctrl.signal });
+      lauf.ohneNetz = false;
+    } catch (fehler) {
+      if (fehler instanceof Abbruch || fehler.status === 401 || lauf.ctrl.signal.aborted) {
+        throw fehler instanceof Abbruch || fehler.status === 401 ? fehler : new Abbruch('abgebrochen');
+      }
+      lauf.ohneNetz = !navigator.onLine;
+    }
+    if (stand?.status === 'fehler') throw new Error(stand.text || 'Im Hintergrund ging etwas schief.');
+    if (stand && stand.status !== 'laeuft') return stand;
+    zeichneLaufendBald();
+    await new Promise((gut) => {
+      const t = setTimeout(gut, HINTERGRUND_TAKT);
+      lauf.ctrl.signal.addEventListener('abort', () => { clearTimeout(t); gut(); }, { once: true });
+      // Kommt das Netz zurück, gleich nachfragen
+      addEventListener('online', () => { clearTimeout(t); gut(); }, { once: true });
+    });
+  }
+}
+
+async function hintergrundAbbrechen(stapel) {
+  try {
+    const token = await gueltigesToken();
+    if (token) await hintergrundAbfragen({ token, stapel, art: 'hintergrund-abbrechen' });
+  } catch {
+    // Ohne Netz läuft er eben zu Ende; die Antwort kommt dann nicht mehr an.
+  }
 }
 
 /* Eine im Hintergrund abgerissene Antwort noch einmal holen – einmal, und

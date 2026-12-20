@@ -107,10 +107,11 @@ test('ungültige Anfragen: 400', async () => {
 
 test('Modell und Aufwand aus dem Gespräch: kein Advisor mehr, weitere Modelle ohne Ultracode, Unbekanntes fällt auf die Vorgabe', async () => {
   const mit = (kontext) => post(funktion.url, { token: `tok-${AMY}`, koerper: { kontext, nachrichten: [{ role: 'user', content: 'Hallo' }] } });
-  await ereignisse(await mit({ datum: 'x', modell: 'claude-fable-5-2', aufwand: 'max' }));
+  // „Sehr hoch“ und „Maximal“ laufen im Hintergrund (eigener Test unten)
+  await ereignisse(await mit({ datum: 'x', modell: 'claude-fable-5-2', aufwand: 'high' }));
   const fable = attrappe.anfragen.at(-1).koerper;
   assert.equal(fable.model, 'claude-fable-5-2');
-  assert.deepEqual(fable.output_config, { effort: 'max' });
+  assert.deepEqual(fable.output_config, { effort: 'high' });
   assert.deepEqual(fable.tools.map((t) => t.type ?? t.name), ['web_search_20260318', 'web_fetch_20260318', 'code_execution_20260521', 'erinnerung', 'artefakt']);
   assert.doesNotMatch(fable.system[0].text, /advisor/);
   assert.match(fable.system[0].text, /web_search/);
@@ -484,4 +485,92 @@ test('Abbruch durch die App bricht auch die Anfrage an die API ab', async () => 
   for (let i = 0; i < 50 && !eintrag.abgebrochen; i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(eintrag.abgebrochen, true);
   assert.equal(eintrag.fertig, false);
+});
+
+test('Viel Aufwand: im Hintergrund als Stapel-Auftrag, die App fragt nach, Kosten halb und nur einmal (20.12.2026)', async () => {
+  const vorher = attrappe.anfragen.length;
+  const vorherKosten = attrappe.kosten.length;
+  attrappe.steuerung.stapelRunden = 2;
+  const hoch = (text, aufwand = 'xhigh', mehr = {}) => ({ kontext: { aufwand, modell: 'claude-fable-5-2', ultracode: true }, nachrichten: [{ role: 'user', content: text }], ...mehr });
+
+  // Anlegen: sofort eine Nummer, kein Antwortstrom, keine normale Anfrage
+  const r = await post(funktion.url, { token: `tok-${AMY}`, koerper: hoch('Fass mein Skript zusammen') });
+  assert.equal(r.status, 200);
+  const { hintergrund } = await r.json();
+  assert.match(hintergrund, /^msgbatch_/);
+  assert.equal(attrappe.anfragen.length, vorher);
+  const s = attrappe.stapel.get(hintergrund);
+  assert.equal(s.params.model, 'claude-fable-5-2');
+  assert.deepEqual(s.params.output_config, { effort: 'xhigh' });
+  assert.equal(s.params.stream, undefined);
+  assert.equal(s.params.fallbacks, undefined);
+  assert.deepEqual(s.params.cache_control, { type: 'ephemeral' });
+  assert.equal(s.params.thinking.display, 'summarized');
+  // Ultracode-Helfer gibt es im Hintergrund nicht
+  assert.ok(!s.params.tools.some((t) => t.name === 'helfer'));
+  assert.doesNotMatch(s.params.system[0].text, /Ultracode/);
+  assert.doesNotMatch(String(s.koepfe['anthropic-beta']), /server-side-fallback/);
+  assert.match(String(s.koepfe['anthropic-beta']), /message-batches/);
+
+  const frageNach = (stapel, art = 'hintergrund') => post(funktion.url, { token: `tok-${AMY}`, koerper: { art, stapel } }).then((x) => x.json());
+  assert.deepEqual(await frageNach(hintergrund), { status: 'laeuft' });
+  const fertig = await frageNach(hintergrund);
+  assert.equal(fertig.status, 'fertig');
+  assert.equal(fertig.stop, 'end_turn');
+  assert.equal(fertig.modell, 'claude-fable-5-2');
+  assert.equal(fertig.rabatt, 0.5);
+  assert.deepEqual(fertig.inhalt.map((b) => b.type), ['thinking', 'text']);
+  assert.deepEqual(fertig.nachrichten, [{ role: 'assistant', content: fertig.inhalt }]);
+  // Kosten halb: 1000 Eingabe + 1000 Ausgabe bei Fable = 0,048 $, davon die Hälfte
+  const zeile = attrappe.kosten.at(-1);
+  assert.equal(attrappe.kosten.length, vorherKosten + 1);
+  assert.equal(zeile.stapel, hintergrund);
+  assert.equal(zeile.usd, 0.024);
+  // Nochmal nachfragen: dieselbe Antwort, aber nicht doppelt gezählt
+  assert.equal((await frageNach(hintergrund)).status, 'fertig');
+  assert.equal(attrappe.kosten.length, vorherKosten + 1);
+
+  // Eigenes Werkzeug: die Funktion führt es aus, die App schickt weiter
+  attrappe.steuerung.stapelRunden = 1;
+  const w = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: hoch('Merk dir, ich lerne für Anatomie', 'max') })).json();
+  const weiter = await frageNach(w.hintergrund);
+  assert.equal(weiter.status, 'weiter');
+  assert.deepEqual(weiter.nachrichten.map((n) => n.role), ['assistant', 'user']);
+  assert.deepEqual(weiter.nachrichten[1].content.map((b) => b.content), ['Gemerkt.']);
+  assert.deepEqual(weiter.ereignisse, [{ t: 'gemerkt', text: 'ich lerne für Anatomie' }]);
+  const gemerkt = () => attrappe.gedaechtnis.filter((e) => e.text === 'ich lerne für Anatomie').length;
+  assert.equal(gemerkt(), 1);
+  // Doppelt nachfragen merkt nichts doppelt
+  assert.equal((await frageNach(w.hintergrund)).status, 'weiter');
+  assert.equal(gemerkt(), 1);
+  // Weiter mit dem Ergebnis: wieder ein Auftrag, darin das Werkzeugergebnis
+  const w2 = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: { ...hoch('x', 'max'), nachrichten: [{ role: 'user', content: 'Merk dir, ich lerne für Anatomie' }, ...weiter.nachrichten] } })).json();
+  assert.equal(attrappe.stapel.get(w2.hintergrund).params.messages.at(-1).content[0].type, 'tool_result');
+  assert.equal((await frageNach(w2.hintergrund)).status, 'fertig');
+
+  // Pause: die App setzt mit der angefangenen Antwort fort (fortsetzen)
+  const p = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: hoch('Pause bitte') })).json();
+  const pause = await frageNach(p.hintergrund);
+  assert.equal(pause.status, 'weiter');
+  assert.equal(pause.stop, 'pause_turn');
+  const verlauf = [{ role: 'user', content: 'Pause bitte' }, ...pause.nachrichten];
+  assert.equal((await post(funktion.url, { token: `tok-${AMY}`, koerper: { ...hoch('x'), nachrichten: verlauf } })).status, 400);
+  const p2 = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: { ...hoch('x'), nachrichten: verlauf, fortsetzen: true } })).json();
+  assert.equal(attrappe.stapel.get(p2.hintergrund).params.messages.at(-1).role, 'assistant');
+
+  // Abbrechen
+  attrappe.steuerung.stapelRunden = 5;
+  const a = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: hoch('Lang') })).json();
+  assert.equal((await frageNach(a.hintergrund, 'hintergrund-abbrechen')).status, 'abgebrochen');
+  assert.deepEqual(await frageNach(a.hintergrund), { status: 'fehler', text: 'Abgebrochen.' });
+
+  // Unbekannte oder kaputte Nummer, fremdes Konto
+  assert.equal((await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'hintergrund', stapel: '../x' } })).status, 400);
+  assert.equal((await frageNach('msgbatch_gibtsnicht')).status, 'fehler');
+  assert.equal((await post(funktion.url, { token: `tok-${GAST}`, koerper: { art: 'hintergrund', stapel: a.hintergrund } })).status, 403);
+
+  // Mit „Hoch“ wie bisher live im Antwortstrom
+  const live = await ereignisse(await post(funktion.url, { token: `tok-${AMY}`, koerper: hoch('Hallo', 'high') }));
+  assert.equal(live.at(-1).t, 'fertig');
+  attrappe.steuerung.stapelRunden = 1;
 });
