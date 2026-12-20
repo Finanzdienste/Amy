@@ -916,6 +916,29 @@ test('Neuigkeit: einmal nach dem Öffnen, „Los geht’s“ schließt es, danac
       r.onsuccess = () => { a.result.close(); gut(r.result.some((k) => String(k).endsWith(':neuigkeit'))); };
     };
   }));
+  // Wer die vorige Neuigkeit schon kennt, sieht nur die neue
+  await seite.evaluate(() => new Promise((gut, schlecht) => {
+    const a = indexedDB.open('fragmal');
+    a.onerror = () => schlecht(a.error);
+    a.onsuccess = () => {
+      const t = a.result.transaction('einstellungen', 'readwrite');
+      const s = t.objectStore('einstellungen');
+      s.openCursor().onsuccess = (e) => {
+        const c = e.target.result;
+        if (!c) return;
+        if (String(c.key).endsWith(':neuigkeit')) c.update('nutzung-1');
+        c.continue();
+      };
+      t.oncomplete = () => { a.result.close(); gut(); };
+    };
+  }));
+  await seite.reload();
+  await seite.waitForSelector('#neuigkeit[open]:has-text("Keine Abbrüche mehr")');
+  assert.doesNotMatch(await seite.locator('#neuigkeit').innerText(), /Uhrzeiten/);
+  await seite.click('#neuigkeit button[value=ok]');
+  await seite.waitForSelector('#neuigkeit:not([open])', { state: 'attached' });
+
+  // Wer beide nicht kennt, sieht beide
   await seite.evaluate(() => new Promise((gut, schlecht) => {
     const a = indexedDB.open('fragmal');
     a.onerror = () => schlecht(a.error);
@@ -934,6 +957,7 @@ test('Neuigkeit: einmal nach dem Öffnen, „Los geht’s“ schließt es, danac
   await seite.reload();
   await seite.waitForSelector('#neuigkeit[open]:has-text("Tobi sieht die Uhrzeiten")');
   assert.match(await seite.locator('#neuigkeit').innerText(), /nur die Uhrzeit/);
+  assert.match(await seite.locator('#neuigkeit').innerText(), /Keine Abbrüche mehr.*im Hintergrund/s);
   await seite.click('#neuigkeit button[value=ok]');
   await seite.waitForSelector('#neuigkeit:not([open])', { state: 'attached' });
   await seite.click('.leiste-fuss [data-act=einstellungen]');

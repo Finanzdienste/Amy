@@ -21,7 +21,7 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '17';
+export const FASSUNG = '18';
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -65,7 +65,9 @@ const VORGABE = { modell: 'claude-opus-5-5', aufwand: 'medium' };
 /* Was neu ist: einmal je Konto und Gerät als kleines Fenster nach dem Öffnen.
  * Für die nächste Neuigkeit Kennung und Text ändern. Wer die Einführung
  * gerade erst sieht, bekommt das Fenster nicht. */
-const NEUIGKEIT = {
+/* Neuigkeiten, älteste zuerst. Wer die App vorher schon benutzt hat, sieht
+ * beim nächsten Öffnen alle, die er noch nicht kennt, in einem Fenster. */
+const NEUIGKEITEN = [{
   kennung: 'nutzung-1',
   titel: 'Gut zu wissen: Tobi sieht die Uhrzeiten',
   html: `
@@ -73,7 +75,18 @@ const NEUIGKEIT = {
       <strong>zu welchen Uhrzeiten</strong> du Frag mal öffnest und etwas fragst.</p>
     <p>Was du fragst und was Claude antwortet, sieht er <strong>nicht</strong> – nur die Uhrzeit.
       Das steht auch unter „Über mich &amp; Einstellungen“.</p>`,
-};
+}, {
+  kennung: 'hintergrund-1',
+  titel: 'Neu: Keine Abbrüche mehr bei viel Aufwand',
+  html: `
+    <p>Bei langen Aufgaben mit Aufwand <strong>„Sehr hoch“</strong> oder <strong>„Maximal“</strong>
+      ist die Verbindung bisher manchmal mitten in der Antwort abgebrochen. Das ist behoben.</p>
+    <p>Diese Antworten laufen jetzt <strong>im Hintergrund</strong>: Statt „schreibt …“ steht da
+      „arbeitet im Hintergrund“, und nach ein paar Minuten kommt die ganze Antwort auf einmal.
+      Du kannst die App solange schließen – beim nächsten Öffnen ist sie da.</p>
+    <p>Bei „Niedrig“ bis „Hoch“ bleibt alles wie gewohnt.</p>`,
+}];
+const NEUIGKEIT = NEUIGKEITEN.at(-1);
 
 const app = document.getElementById('app');
 const grob = matchMedia('(pointer: coarse)').matches;
@@ -353,18 +366,18 @@ async function zeigeApp() {
   // Aufträge, die noch im Hintergrund laufen (App war zu), wieder abholen
   for (const g of zustand.gespraeche) if (g.hintergrund && !zustand.laeufe.has(g.id)) antwortHolen(g);
   if (!eingefuehrt) fuehreEin();
-  else if (neuigkeit !== NEUIGKEIT.kennung) zeigeNeuigkeit();
+  else if (neuigkeit !== NEUIGKEIT.kennung) zeigeNeuigkeit(neuigkeit);
   else if (!grob) feld.focus();
 }
 
-/* Das Fenster mit der Neuigkeit; danach nicht wieder. */
-async function zeigeNeuigkeit() {
+/* Das Fenster mit den Neuigkeiten seit der zuletzt gesehenen; danach nicht wieder. */
+async function zeigeNeuigkeit(gesehen) {
   const dialog = $('#neuigkeit');
   if (!dialog) return;
+  const ab = NEUIGKEITEN.findIndex((n) => n.kennung === gesehen) + 1;
   dialog.innerHTML = `
     <form method="dialog" class="einst neuigkeit">
-      <h2>✨ ${NEUIGKEIT.titel}</h2>
-      ${NEUIGKEIT.html}
+      ${NEUIGKEITEN.slice(ab).map((n) => `<h2>✨ ${n.titel}</h2>${n.html}`).join('')}
       <div class="reihe">
         <button type="submit" class="knopf-haupt" value="ok">Los geht’s</button>
       </div>
