@@ -22,3 +22,9 @@ verify_jwt = false
 # Anmeldung, mit der Prüfsumme eines erlaubten Schlüssels (siehe handler.ts).
 [functions.rezept-web]
 verify_jwt = false
+
+# sachen-push: Mitteilungen in der Sachen-App von Boxenstopp – die Datenbank
+# stößt sie an (pg_net), die App holt den öffentlichen Schlüssel und bestellt
+# eine Probe für ihr eigenes Gerät (siehe handler.ts).
+[functions.sachen-push]
+verify_jwt = false
