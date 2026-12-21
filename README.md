@@ -289,9 +289,20 @@ liegt.
   als Neuigkeit („Gut zu wissen: Tobi sieht die Uhrzeiten“, Kennung
   `nutzung-1`) und dauerhaft in den Einstellungen unter „Konto“. Geprüft in
   `tests/funktion.test.mjs` („Nutzung: …“) und `tests/app.test.mjs`
-  („Neuigkeit: …“). `sw.js` bleibt bei v16: Die App lädt zuerst aus dem Netz,
-  und ein neuer Worker hätte beim Aktivieren die Vorräte der anderen Apps
-  unter finanzdienste.github.io gelöscht (README von Meine Apps).
+  („Neuigkeit: …“). Seit v19 (21.12.2026) löscht `sw.js` beim Aktivieren nur
+  noch eigene alte Vorräte (`fragmal-…`); vorher hätte jeder neue Worker die
+  der anderen Apps unter finanzdienste.github.io mitgelöscht (v17 und v18
+  haben das getan).
+- **Seit 21.12.2026 ein Protokoll des Ablaufs** – Tobi: „detaillierter loggen
+  wie genau es bei Amy läuft“. Tabelle `fragmal_protokoll`
+  (`supabase/sql/protokoll.sql`), auch im Funktionsprotokoll: je Frage ein
+  Kennzeichen und Ereignisse `start`, `erstes-zeichen`, `laeuft` (alle 30 s),
+  `fertig`, `fehler`, `geraet-weg`, bei Aufträgen im Hintergrund
+  `stapel-angelegt` und `stapel-fertig`/`stapel-fehler`, dazu abgelaufene
+  Anmeldungen. Die App meldet selbst (`app:fehler`, `app:stopp`,
+  `app:app-verlassen`, `app:app-zurueck`) und schickt ihre Fassung mit. Nur
+  Ablauf, Zeiten und technische Fehlertexte, nie Inhalte. Endet ein Lauf ohne
+  `fertig`, `fehler` oder `geraet-weg`, hat Supabase die Funktion beendet.
 - Dateien zum Auswerten (CSV, Excel …) liegen bei Anthropic in der Files API,
   damit Claude sie beim Code ausführen lesen kann.
 - Ein Gespräch, das auf dem Handy geführt wurde, ist auf dem Rechner nicht

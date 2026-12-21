@@ -474,6 +474,35 @@ async function nutzungMerken(env: Umgebung, nutzer: string, art: "offen" | "frag
   }
 }
 
+/* ---------- Protokoll (Tabelle fragmal_protokoll) ---------- */
+
+/* Tobi, 21.12.2026: „detaillierter loggen wie genau es bei Amy läuft“. Je
+ * Frage ein Kennzeichen (lauf) und Ereignisse wie start, erstes-zeichen,
+ * laeuft, fertig, fehler, geraet-weg, dazu die Millisekunden seit Beginn.
+ * Nie Inhalte: detail ist ein kurzer technischer Text (Anzahl Nachrichten,
+ * Größe, Fehlermeldung der API). Steht auch im Funktionsprotokoll. */
+export type Protokoll = { nutzer?: string | null; lauf: string; fassung?: string; modell?: string; aufwand?: string; start: number };
+
+export async function protokolliere(env: Umgebung, p: Protokoll, ereignis: string, detail = "") {
+  const zeile = {
+    nutzer: p.nutzer ?? null, lauf: p.lauf, fassung: p.fassung || null,
+    modell: p.modell || null, aufwand: p.aufwand || null,
+    ereignis: ereignis.slice(0, 60), ms: Date.now() - p.start, detail: String(detail).slice(0, 500) || null,
+  };
+  console.log(`protokoll ${JSON.stringify({ ...zeile, nutzer: undefined })}`);
+  if (!env.secretKey) return;
+  try {
+    const antwort = await fetch(`${env.supabaseUrl}/rest/v1/fragmal_protokoll`, {
+      method: "POST",
+      headers: { ...datenbankKoepfe(env), Prefer: "return=minimal" },
+      body: JSON.stringify(zeile),
+    });
+    if (!antwort.ok) console.error(`Protokoll: HTTP ${antwort.status}`);
+  } catch (fehler) {
+    console.error(fehler);
+  }
+}
+
 /* ---------- Gedächtnis (Tabelle fragmal_gedaechtnis) ---------- */
 
 type Erinnerung = { id: number; text: string; zeit: string };
@@ -763,6 +792,7 @@ export function erstelleHandler(env: Umgebung) {
 
   return async function handler(req: Request): Promise<Response> {
     const cors = corsKoepfe(req, env);
+    const prot: Protokoll = { lauf: crypto.randomUUID().slice(0, 8), start: Date.now() };
 
     if (req.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
@@ -778,6 +808,7 @@ export function erstelleHandler(env: Umgebung) {
     }
     const nutzer = await nutzerZumToken(token, env);
     if (!nutzer) {
+      await protokolliere(env, prot, "anmeldung-abgelaufen");
       return json(401, {
         fehler: "Die Anmeldung ist abgelaufen. Bitte neu anmelden.",
       }, cors);
@@ -798,6 +829,19 @@ export function erstelleHandler(env: Umgebung) {
       eingabe = JSON.parse(roh);
     } catch {
       return json(400, { fehler: "Die Anfrage ist kein gültiges JSON." }, cors);
+    }
+
+    prot.nutzer = nutzer.id;
+    prot.fassung = String((eingabe as { fassung?: unknown }).fassung ?? "").slice(0, 12);
+
+    // Was die App selbst meldet (Abbrüche, Fehler), ohne Inhalte
+    if (eingabe.art === "protokoll") {
+      const m = eingabe as { lauf?: unknown; ereignis?: unknown; detail?: unknown; modell?: unknown; aufwand?: unknown };
+      prot.lauf = String(m.lauf ?? prot.lauf).slice(0, 12);
+      prot.modell = String(m.modell ?? "").slice(0, 40);
+      prot.aufwand = String(m.aufwand ?? "").slice(0, 10);
+      await protokolliere(env, prot, `app:${String(m.ereignis ?? "meldung")}`, String(m.detail ?? ""));
+      return json(200, { ok: true }, cors);
     }
 
     // Seit 17.12.2026: wann die App offen war und wann gefragt wurde (nur die Zeit).
@@ -836,14 +880,22 @@ export function erstelleHandler(env: Umgebung) {
     if (eingabe.art === "hintergrund" || eingabe.art === "hintergrund-abbrechen") {
       const stapel = String((eingabe as { stapel?: unknown }).stapel ?? "");
       if (!/^msgbatch_[A-Za-z0-9]+$/.test(stapel)) return json(400, { fehler: "Unbekannter Auftrag." }, cors);
+      prot.lauf = stapel.slice(-8);
       try {
         if (eingabe.art === "hintergrund-abbrechen") {
           await client.beta.messages.batches.cancel(stapel, { betas: BETAS_STAPEL });
+          await protokolliere(env, prot, "stapel-abgebrochen");
           return json(200, { status: "abgebrochen" }, cors);
         }
-        return json(200, await hintergrundErgebnis(client, env, nutzer.id, stapel), cors);
+        const stand = await hintergrundErgebnis(client, env, nutzer.id, stapel);
+        if (stand.status !== "laeuft") {
+          await protokolliere(env, { ...prot, modell: String(stand.modell ?? "") }, `stapel-${stand.status}`,
+            stand.status === "fehler" ? String(stand.text) : `stop=${stand.stop} aus=${(stand.nutzung as { output_tokens?: number })?.output_tokens ?? "?"}`);
+        }
+        return json(200, stand, cors);
       } catch (fehler) {
         console.error(fehler);
+        await protokolliere(env, prot, "stapel-abfrage-fehler", fehlerText(fehler));
         if (fehler instanceof Anthropic.NotFoundError) {
           return json(200, { status: "fehler", text: "Den Auftrag gibt es nicht mehr. Bitte noch einmal fragen." }, cors);
         }
@@ -876,6 +928,7 @@ export function erstelleHandler(env: Umgebung) {
 
     const geprueft = pruefeNachrichten(eingabe.nachrichten, (eingabe as { fortsetzen?: unknown }).fortsetzen === true);
     if (typeof geprueft === "string") {
+      await protokolliere(env, prot, "abgelehnt", geprueft);
       return json(400, { fehler: geprueft }, cors);
     }
     const { nachrichten, mitDateien, mitBerater } = ohneDateinamen(geprueft);
@@ -891,6 +944,9 @@ export function erstelleHandler(env: Umgebung) {
     }
 
     const wahl = einstellungenAus(eingabe.kontext ?? {});
+    prot.modell = wahl.modell;
+    prot.aufwand = wahl.aufwand;
+    const beschreibung = `nachrichten=${geprueft.length} kb=${Math.round(roh.length / 1024)} web=${wahl.websuche} code=${wahl.code} ultracode=${wahl.ultracode}${(eingabe as { fortsetzen?: unknown }).fortsetzen === true ? " fortsetzen" : ""}`;
     // Hochgeladene Dateien gehen nur mit Code ausführen
     if (mitDateien) wahl.code = true;
     // Hat der Advisor in diesem Gespräch schon geantwortet, bleibt er dabei
@@ -939,9 +995,12 @@ export function erstelleHandler(env: Umgebung) {
           requests: [{ custom_id: "antwort", params: parameter(nachrichten) as any }],
           betas: BETAS_STAPEL,
         });
+        prot.lauf = stapel.id.slice(-8);
+        await protokolliere(env, prot, "stapel-angelegt", beschreibung);
         return json(200, { hintergrund: stapel.id }, cors);
       } catch (fehler) {
         console.error(fehler);
+        await protokolliere(env, prot, "stapel-fehler", fehlerText(fehler));
         return json(502, { fehler: fehlerText(fehler) }, cors);
       }
     }
@@ -997,6 +1056,15 @@ export function erstelleHandler(env: Umgebung) {
 
     let stream: ReturnType<typeof anfrage> | null = null;
     let abgebrochen = false;
+    let zeichen = 0;
+    let erstes = false;
+    const merk = (ereignis: string, detail = "") => {
+      protokolliere(env, prot, ereignis, detail).catch(() => {});
+    };
+    merk("start", beschreibung);
+    // Alle 30 Sekunden: lebt noch, so viel ist angekommen. Hört das auf, ohne
+    // dass fertig/fehler/geraet-weg kommt, hat Supabase die Funktion beendet.
+    const lebt = setInterval(() => merk("laeuft", `zeichen=${zeichen}`), 30_000);
     const kodierer = new TextEncoder();
     const body = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -1054,7 +1122,12 @@ export function erstelleHandler(env: Umgebung) {
                 if (block.type === "tool_use" && block.name === "artefakt") sende({ t: "artefakt" });
                 if (block.type === "server_tool_use" && /code_execution$/.test(block.name ?? "")) sende({ t: "rechnet" });
               } else if (ereignis.type === "content_block_delta") {
+                if (!erstes) {
+                  erstes = true;
+                  merk("erstes-zeichen");
+                }
                 if (ereignis.delta.type === "text_delta") {
+                  zeichen += ereignis.delta.text.length;
                   sende({ t: "text", d: ereignis.delta.text });
                 } else if (ereignis.delta.type === "thinking_delta") {
                   sende({ t: "gedanke", d: ereignis.delta.thinking });
@@ -1122,11 +1195,16 @@ export function erstelleHandler(env: Umgebung) {
             ...(dateien.length ? { dateien } : {}),
           });
           await kostenMerken(env, nutzer.id, nachricht.model, kostenUSD(nutzung, nachricht.model));
+          merk("fertig", `stop=${nachricht.stop_reason} modell=${nachricht.model} zeichen=${zeichen} runden=${nutzungen.length}`);
         } catch (fehler) {
-          if (!abgebrochen) console.error(fehler);
+          if (!abgebrochen) {
+            console.error(fehler);
+            merk("fehler", fehlerText(fehler));
+          }
           sende({ t: "fehler", text: fehlerText(fehler) });
         } finally {
           clearInterval(herz);
+          clearInterval(lebt);
           if (!abgebrochen) controller.close();
         }
       },
@@ -1134,6 +1212,8 @@ export function erstelleHandler(env: Umgebung) {
         // Die App hat auf „Stopp“ gedrückt oder ist weg: Claude nicht weiter
         // schreiben lassen, das kostet sonst weiter.
         abgebrochen = true;
+        clearInterval(lebt);
+        merk("geraet-weg", `zeichen=${zeichen}`);
         stream?.abort();
         helferAbbruch.abort();
       },

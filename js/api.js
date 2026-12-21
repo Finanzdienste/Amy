@@ -39,6 +39,30 @@ export function zerlegeSSE(puffer) {
 
 export class Abbruch extends Error {}
 
+/* Die Fassung der App geht mit jeder Anfrage mit, damit das Protokoll der
+ * Funktion zeigt, ob ein Gerät noch eine alte Fassung benutzt. */
+let fassung = '';
+export function fassungSetzen(f) {
+  fassung = String(f);
+}
+
+/* Meldet der Funktion, was auf dem Gerät passiert ist (Abbruch, Fehler, App
+ * verlassen) – nie Inhalte, nur ein kurzer technischer Text. keepalive: geht
+ * auch noch raus, wenn die App gerade in den Hintergrund wechselt. */
+export async function protokollSenden({ token, lauf, ereignis, detail, modell, aufwand }) {
+  const antwort = await fetch(KONFIG.funktionUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: KONFIG.publishableKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ art: 'protokoll', fassung, lauf, ereignis, detail, modell, aufwand }),
+    keepalive: true,
+  });
+  if (!antwort.ok) throw new Error(`Fehler ${antwort.status}`);
+}
+
 export async function frage({ token, kontext, nachrichten, container, signal, beiEreignis }) {
   let antwort;
   try {
@@ -52,7 +76,7 @@ export async function frage({ token, kontext, nachrichten, container, signal, be
       // Endet das Gespräch mit einer angefangenen Antwort (Pause im
       // Hintergrund), macht Claude dort weiter.
       body: JSON.stringify({
-        kontext, nachrichten, ...(container ? { container } : {}),
+        kontext, nachrichten, fassung, ...(container ? { container } : {}),
         ...(nachrichten.at(-1)?.role === 'assistant' ? { fortsetzen: true } : {}),
       }),
       signal,
@@ -122,7 +146,7 @@ export async function hintergrundAbfragen({ token, stapel, art = 'hintergrund', 
         apikey: KONFIG.publishableKey,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ art, stapel }),
+      body: JSON.stringify({ art, stapel, fassung }),
       signal,
     });
   } catch {

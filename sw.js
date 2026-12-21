@@ -9,7 +9,7 @@
  * VERSION hochzählen, wenn Dateien dazukommen oder wegfallen.
  */
 
-const VERSION = 'v18';
+const VERSION = 'v19';
 const CACHE = `fragmal-${VERSION}`;
 
 const SHELL = [
@@ -42,7 +42,9 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((namen) => Promise.all(namen.filter((n) => n !== CACHE).map((n) => caches.delete(n))))
+      // Nur die eigenen alten Vorräte: Unter finanzdienste.github.io liegen
+      // auch die der anderen Apps (Boxenstopp …), die bleiben.
+      .then((namen) => Promise.all(namen.filter((n) => n.startsWith('fragmal-') && n !== CACHE).map((n) => caches.delete(n))))
       .then(() => self.clients.claim()),
   );
 });
