@@ -184,6 +184,16 @@ export const HELFER = {
  * Neustart. Ein Stapel kennt kein fallbacks und keine Ultracode-Helfer.
  */
 export const HINTERGRUND_AUFWAENDE = ["xhigh", "max"];
+/* Erst live, dann im Hintergrund (Tobi, 21.12.2026: „erst live dann
+ * Hintergrund“): Jede Antwort läuft zuerst live. Ist sie nach so vielen
+ * Millisekunden nicht fertig, bricht die Funktion sie ab – kurz bevor Supabase
+ * sie abwürgt – und legt dieselbe Anfrage als Stapel-Auftrag an. Die App
+ * bekommt { t: "hintergrund" } und fragt von da an nach. Der abgebrochene
+ * Live-Teil kostet trotzdem und taucht in der Kostenanzeige nur mit den
+ * schon fertigen Runden auf. Nur die alte App (ohne „fassung“) bekommt bei
+ * „Sehr hoch“ und „Maximal“ noch gleich einen Stapel-Auftrag. Mit Ultracode
+ * kein Umstieg: Die Helfer kann ein Stapel nicht ausführen. */
+export const UMSTIEG_MS = Number(globalThis.Deno?.env.get("UMSTIEG_MS")) || 120_000;
 export const STAPEL_RABATT = 0.5;
 export const BETAS_STAPEL = BETAS.filter((b) => !b.startsWith("server-side-fallback"));
 
@@ -987,8 +997,8 @@ export function erstelleHandler(env: Umgebung) {
       // deno-lint-ignore no-explicit-any
       client.beta.messages.stream({ ...parameter(verlauf), betas: BETAS, fallbacks: "default" } as any);
 
-    // Viel Aufwand: als Stapel-Auftrag im Hintergrund, die App fragt nach.
-    if (wahl.hintergrund) {
+    // Alte App und viel Aufwand: gleich als Stapel-Auftrag, die App fragt nach.
+    if (wahl.hintergrund && !prot.fassung) {
       try {
         const stapel = await client.beta.messages.batches.create({
           // deno-lint-ignore no-explicit-any
@@ -1056,6 +1066,8 @@ export function erstelleHandler(env: Umgebung) {
 
     let stream: ReturnType<typeof anfrage> | null = null;
     let abgebrochen = false;
+    let umstieg = false;
+    let umstiegUhr: ReturnType<typeof setTimeout> | undefined;
     let zeichen = 0;
     let erstes = false;
     const merk = (ereignis: string, detail = "") => {
@@ -1086,6 +1098,15 @@ export function erstelleHandler(env: Umgebung) {
             // Strom schon zu
           }
         }, HERZSCHLAG_MS);
+        // Was schon fertig ist (Werkzeugrunden), geht mit in den Stapel-Auftrag
+        const neue: { role: string; content: unknown[] }[] = [];
+        const nutzungen: unknown[] = [];
+        if (!wahl.ultracode) {
+          umstiegUhr = setTimeout(() => {
+            umstieg = true;
+            stream?.abort();
+          }, Math.max(0, UMSTIEG_MS - (Date.now() - prot.start)));
+        }
         try {
           // Mit Werkzeugen auf dem Server kann eine Antwort pausieren
           // (pause_turn). Dann geht das bisher Geschriebene als Antwort mit,
@@ -1095,9 +1116,7 @@ export function erstelleHandler(env: Umgebung) {
           // Eigene Werkzeuge (erinnerung, artefakt) führt die Funktion aus und
           // fragt dann weiter; ihre Aufrufe und Ergebnisse gehören als eigene
           // Nachrichten ins Gespräch und gehen in „fertig“ mit zurück.
-          const neue: { role: string; content: unknown[] }[] = [];
           let inhalt: unknown[] = [];
-          const nutzungen: unknown[] = [];
           let nachricht;
           let pausen = 0;
           let werkzeugrunden = 0;
@@ -1108,7 +1127,7 @@ export function erstelleHandler(env: Umgebung) {
               ...(inhalt.length ? [{ role: "assistant", content: inhalt }] : []),
             ];
             stream = anfrage(verlauf);
-            if (abgebrochen) stream.abort();
+            if (abgebrochen || umstieg) stream.abort();
             try {
             for await (const ereignis of stream) {
               if (ereignis.type === "content_block_start") {
@@ -1180,6 +1199,7 @@ export function erstelleHandler(env: Umgebung) {
             break;
           }
           if (inhalt.length) neue.push({ role: "assistant", content: inhalt });
+          clearTimeout(umstiegUhr);
           const nutzung = nutzungen.length === 1 ? nutzungen[0] : nutzungen;
           // Was der Code erzeugt hat, holt die Funktion gleich ab: Die App
           // zeigt es an und speichert es mit dem Gespräch.
@@ -1197,12 +1217,34 @@ export function erstelleHandler(env: Umgebung) {
           await kostenMerken(env, nutzer.id, nachricht.model, kostenUSD(nutzung, nachricht.model));
           merk("fertig", `stop=${nachricht.stop_reason} modell=${nachricht.model} zeichen=${zeichen} runden=${nutzungen.length}`);
         } catch (fehler) {
+          if (umstieg && !abgebrochen) {
+            // Zu lang für live: dieselbe Anfrage im Hintergrund, ohne den
+            // abgebrochenen Teil. Fertige Werkzeugrunden gehen mit.
+            try {
+              if (nutzungen.length) {
+                await kostenMerken(env, nutzer.id, wahl.modell, nutzungen.reduce<number>((s, n) => s + kostenUSD(n, wahl.modell), 0));
+              }
+              const stapel = await client.beta.messages.batches.create({
+                // deno-lint-ignore no-explicit-any
+                requests: [{ custom_id: "antwort", params: parameter([...nachrichten, ...neue]) as any }],
+                betas: BETAS_STAPEL,
+              });
+              merk("umstieg", `stapel=${stapel.id.slice(-8)} zeichen=${zeichen} runden=${nutzungen.length}`);
+              sende({ t: "hintergrund", stapel: stapel.id, nachrichten: neue });
+            } catch (f) {
+              console.error(f);
+              merk("stapel-fehler", fehlerText(f));
+              sende({ t: "fehler", text: fehlerText(f) });
+            }
+            return;
+          }
           if (!abgebrochen) {
             console.error(fehler);
             merk("fehler", fehlerText(fehler));
           }
           sende({ t: "fehler", text: fehlerText(fehler) });
         } finally {
+          clearTimeout(umstiegUhr);
           clearInterval(herz);
           clearInterval(lebt);
           if (!abgebrochen) controller.close();
@@ -1213,6 +1255,7 @@ export function erstelleHandler(env: Umgebung) {
         // schreiben lassen, das kostet sonst weiter.
         abgebrochen = true;
         clearInterval(lebt);
+        clearTimeout(umstiegUhr);
         merk("geraet-weg", `zeichen=${zeichen}`);
         stream?.abort();
         helferAbbruch.abort();

@@ -27,6 +27,8 @@ before(async () => {
     attrappe: attrappe.url,
     erlaubt: [NUTZER['amy@test.de'].id, NUTZER['ich@test.de'].id],
     urspruenge: [statisch.url],
+    // Erst live, nach 6 Sekunden in den Hintergrund (sonst 2 Minuten)
+    umstieg: 6000,
   });
   Object.assign(konfig, {
     supabaseUrl: attrappe.url,
@@ -1038,29 +1040,46 @@ test('Menüs passen auch am Handy mit großer Schrift ganz auf den Bildschirm', 
   await kontext.close();
 });
 
-test('Viel Aufwand: Antwort im Hintergrund, übersteht Neustart, Werkzeuge, Stopp und Netzausfall (20.12.2026)', async () => {
+test('Erst live, dann im Hintergrund: übersteht Neustart, Werkzeuge, Stopp und Netzausfall (20./21.12.2026)', async () => {
   const { seite, kontext, fehler } = await neueSeite();
   await kontext.addInitScript(() => { globalThis.HINTERGRUND_TAKT_MS = 150; });
   await seite.reload();
   await melde(seite, 'amy@test.de', 'geheim-amy');
   await seite.click('#knopf-modell');
   await seite.click('#modellmenue [data-act=aufwand-umschalten]');
-  // Die Texte sagen, dass es im Hintergrund läuft
-  assert.match(await seite.textContent('#modellmenue [data-wert=max]'), /im Hintergrund/);
+  // Die Texte sagen, dass es nach 2 Minuten im Hintergrund weitergeht
+  assert.match(await seite.textContent('#modellmenue [data-wert=max]'), /länger als 2 Minuten.*im Hintergrund/);
   await seite.click('#modellmenue [data-act=waehle-aufwand][data-wert=max]');
   // Ultracode gibt es im Hintergrund nicht
   await seite.waitForSelector('#modellmenue [data-act=ultracode-umschalten][disabled]');
   await seite.click('#frage');
 
   const vorher = attrappe.stapel.size;
-  const kostenVorher = attrappe.kosten.length;
-  attrappe.steuerung.stapelRunden = 4;
-  await seite.fill('#frage', 'Fass mein Skript zusammen');
+  // Eine kurze Antwort kommt auch mit „Maximal“ live, ohne Auftrag
+  await seite.fill('#frage', 'Kurze Frage');
   await seite.press('#frage', 'Enter');
-  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")');
+  await seite.waitForSelector('.von-claude:has-text("Du hast gefragt: Kurze Frage")');
+  await seite.waitForSelector('#laufend', { state: 'detached' });
+  assert.equal(attrappe.stapel.size, vorher);
+  assert.deepEqual(attrappe.anfragen.at(-1).koerper.output_config, { effort: 'max' });
+
+  // Dauert es zu lang: erst Live-Text, dann im Hintergrund, der Live-Text verschwindet
+  const kostenVorher = attrappe.kosten.length;
+  attrappe.steuerung.stapelRunden = 1000;
+  await seite.fill('#frage', 'Fass mein Skript zusammen, endlos');
+  await seite.press('#frage', 'Enter');
+  await seite.waitForSelector('#laufend:has-text("Wort3")');
+  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")', { timeout: 15_000 });
+  await seite.waitForSelector('#laufend:has-text("länger als 2 Minuten")');
   await seite.waitForSelector('#laufend:has-text("Du kannst die App solange schließen")');
+  assert.doesNotMatch(await seite.textContent('#laufend'), /Wort3/);
+  const live = attrappe.anfragen.at(-1);
+  for (let i = 0; i < 40 && !live.abgebrochen; i++) await seite.waitForTimeout(50);
+  assert.equal(live.abgebrochen, true, 'der Live-Teil wird abgebrochen');
+  attrappe.steuerung.stapelRunden = 0;
   await seite.waitForSelector('.von-claude:has-text("Antwort aus dem Hintergrund")');
   await seite.waitForSelector('#laufend', { state: 'detached' });
+  assert.doesNotMatch(await seite.textContent('#verlauf'), /Wort3/);
   assert.equal(attrappe.stapel.size, vorher + 1);
   assert.deepEqual([...attrappe.stapel.values()].at(-1).params.output_config, { effort: 'max' });
   assert.equal(attrappe.kosten.length, kostenVorher + 1);
@@ -1069,32 +1088,32 @@ test('Viel Aufwand: Antwort im Hintergrund, übersteht Neustart, Werkzeuge, Stop
 
   // App zu, während es läuft: nach dem Neustart kommt die Antwort trotzdem
   attrappe.steuerung.stapelRunden = 1000;
-  await seite.fill('#frage', 'Noch eine lange Frage');
+  await seite.fill('#frage', 'Noch eine lange Frage, endlos');
   await seite.press('#frage', 'Enter');
-  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")');
+  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")', { timeout: 15_000 });
   await seite.waitForTimeout(300);
   await seite.reload();
   await seite.waitForSelector('.eintrag');
   await seite.click('.eintrag-knopf');
-  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")');
+  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")', { timeout: 15_000 });
   attrappe.steuerung.stapelRunden = 0;
   await seite.waitForSelector('.von-claude:has-text("Du hast gefragt: Noch eine lange Frage")');
   await seite.waitForSelector('#laufend', { state: 'detached' });
   assert.equal(attrappe.stapel.size, vorher + 2, 'nach dem Neustart kein zweiter Auftrag');
 
-  // Werkzeug (Artefakt): die App schickt selbst weiter und öffnet das Artefakt
+  // Werkzeug (Artefakt) schon live benutzt: geht mit in den Auftrag, das Artefakt geht auf
   attrappe.steuerung.stapelRunden = 1;
-  await seite.fill('#frage', 'Schreib einen Brief');
+  await seite.fill('#frage', 'Schreib einen Brief, endlos');
   await seite.press('#frage', 'Enter');
-  await seite.waitForSelector('#artefakt:not([hidden]) .artefakt-titel:has-text("Brief im Hintergrund")');
+  await seite.waitForSelector('#artefakt:not([hidden]) .artefakt-titel:has-text("Brief an die Hausverwaltung")', { timeout: 15_000 });
   await seite.waitForSelector('.von-claude:has-text("Du hast gefragt: Schreib einen Brief")');
   assert.equal([...attrappe.stapel.values()].at(-1).params.messages.at(-1).content[0].type, 'tool_result');
 
   // Ohne Netz: wartet, und fragt nach, sobald es wieder da ist
   attrappe.steuerung.stapelRunden = 1000;
-  await seite.fill('#frage', 'Frage vor dem Funkloch');
+  await seite.fill('#frage', 'Frage vor dem Funkloch, endlos');
   await seite.press('#frage', 'Enter');
-  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")');
+  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")', { timeout: 15_000 });
   await seite.route(`${funktion.url}/**`, (r) => r.abort());
   await seite.route(funktion.url, (r) => r.abort());
   await kontext.setOffline(true);
@@ -1107,9 +1126,9 @@ test('Viel Aufwand: Antwort im Hintergrund, übersteht Neustart, Werkzeuge, Stop
 
   // Stopp bricht den Auftrag ab
   attrappe.steuerung.stapelRunden = 1000;
-  await seite.fill('#frage', 'Das brauche ich doch nicht');
+  await seite.fill('#frage', 'Das brauche ich doch nicht, endlos');
   await seite.press('#frage', 'Enter');
-  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")');
+  await seite.waitForSelector('#laufend:has-text("arbeitet im Hintergrund")', { timeout: 15_000 });
   const laufender = [...attrappe.stapel.values()].at(-1);
   await seite.click('#senden');
   await seite.waitForSelector('#laufend', { state: 'detached' });
