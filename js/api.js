@@ -99,8 +99,8 @@ export async function frage({ token, kontext, nachrichten, container, signal, be
     throw fehler;
   }
 
-  // Viel Aufwand: Die Funktion legt einen Auftrag im Hintergrund an und
-  // antwortet gleich mit { hintergrund: Nummer } statt mit einem Strom.
+  // Ältere Funktion bei viel Aufwand: gleich ein Auftrag im Hintergrund,
+  // { hintergrund: Nummer } statt eines Stroms.
   if ((antwort.headers.get('content-type') || '').includes('application/json')) {
     return await antwort.json();
   }
@@ -119,6 +119,8 @@ export async function frage({ token, kontext, nachrichten, container, signal, be
       for (const e of ereignisse) {
         if (e.t === 'fehler') throw new Error(e.text || 'Unbekannter Fehler.');
         if (e.t === 'fertig') fertig = e;
+        // Zu lang für live: Die Funktion hat die Frage in den Hintergrund gegeben
+        else if (e.t === 'hintergrund') fertig = { hintergrund: e.stapel, nachrichten: e.nachrichten || [] };
         else beiEreignis?.(e);
       }
     }

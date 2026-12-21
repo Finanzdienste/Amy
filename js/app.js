@@ -21,7 +21,7 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '19';
+export const FASSUNG = '20';
 fassungSetzen(FASSUNG);
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
@@ -54,11 +54,13 @@ const AUFWAENDE = {
   low: { name: 'Niedrig', text: 'Schnelle, kurze Antworten mit wenig Nachdenken.' },
   medium: { name: 'Mittel (empfohlen)', text: 'Für die meisten Gespräche genau richtig.' },
   high: { name: 'Hoch', text: 'Denkt gründlicher nach, dauert etwas länger.' },
-  xhigh: { name: 'Sehr hoch', text: 'Für schwierige Aufgaben. Läuft im Hintergrund ohne Zeitlimit, die Antwort kommt nach ein paar Minuten auf einmal.' },
-  max: { name: 'Maximal', text: 'So gründlich wie möglich. Läuft im Hintergrund ohne Zeitlimit, die Antwort kommt nach ein paar Minuten auf einmal.' },
+  xhigh: { name: 'Sehr hoch', text: 'Für schwierige Aufgaben. Dauert es länger als 2 Minuten, geht es im Hintergrund weiter.' },
+  max: { name: 'Maximal', text: 'So gründlich wie möglich. Dauert es länger als 2 Minuten, geht es im Hintergrund weiter.' },
 };
-/* Mit so viel Aufwand arbeitet Claude im Hintergrund (Supabase bricht sonst
- * nach 150 Sekunden ab). Die App fragt alle paar Sekunden nach. */
+/* Jede Antwort läuft erst live. Braucht sie länger als 2 Minuten, gibt die
+ * Funktion sie in den Hintergrund (Supabase bricht sonst nach 150 Sekunden
+ * ab), und die App fragt alle paar Sekunden nach. Mit so viel Aufwand gibt es
+ * kein Ultracode, damit dieser Umstieg immer geht. */
 const HINTERGRUND = new Set(['xhigh', 'max']);
 const HINTERGRUND_TAKT = Number(globalThis.HINTERGRUND_TAKT_MS) || 10_000;
 const VORGABE = { modell: 'claude-opus-5-5', aufwand: 'medium' };
@@ -86,6 +88,15 @@ const NEUIGKEITEN = [{
       „arbeitet im Hintergrund“, und nach ein paar Minuten kommt die ganze Antwort auf einmal.
       Du kannst die App solange schließen – beim nächsten Öffnen ist sie da.</p>
     <p>Bei „Niedrig“ bis „Hoch“ bleibt alles wie gewohnt.</p>`,
+}, {
+  kennung: 'live-zuerst-1',
+  titel: 'Neu: Erst live, dann im Hintergrund',
+  html: `
+    <p>Jede Antwort kommt jetzt wieder <strong>live</strong>, Wort für Wort – auch bei
+      „Sehr hoch“ und „Maximal“. Einfache Fragen sind so schnell beantwortet.</p>
+    <p>Braucht Claude länger als <strong>2 Minuten</strong>, geht es von selbst im Hintergrund weiter:
+      Da steht dann „arbeitet im Hintergrund“, und die ganze Antwort kommt nach ein paar Minuten
+      auf einmal. Du kannst die App solange schließen.</p>`,
 }];
 const NEUIGKEIT = NEUIGKEITEN.at(-1);
 
@@ -764,8 +775,8 @@ function laufendHtml(l) {
     return `<div class="nachricht von-claude laufend" id="laufend">
       <div class="denkt" role="status"><span></span><span></span><span></span>
         <em>arbeitet im Hintergrund · ${minutenSeit(l.hintergrund)}${l.ohneNetz ? ' · wartet auf Netz' : ''}</em></div>
-      <p class="klein hintergrund-hinweis">Bei so viel Aufwand rechnet Claude ohne Zeitlimit und schickt die Antwort
-        auf einmal, meist nach ein paar Minuten. Du kannst die App solange schließen.</p></div>`;
+      <p class="klein hintergrund-hinweis">Das dauert länger als 2 Minuten. Claude rechnet jetzt ohne Zeitlimit
+        weiter und schickt die ganze Antwort auf einmal, meist nach ein paar Minuten. Du kannst die App solange schließen.</p></div>`;
   }
   const zustandText = l.helfer ? `arbeitet mit ${l.helfer} Helfern${l.helferFertig ? ` (${l.helferFertig} fertig)` : ''}`
     : l.werkzeug === 'artefakt' ? 'erstellt ein Artefakt'
@@ -1254,6 +1265,10 @@ async function antwortHolen(g) {
       });
       if (fertig.hintergrund) {
         if (!g.hintergrund) {
+          // Schon fertige Werkzeugrunden gehören ins Gespräch; der live
+          // angefangene Text wird verworfen, die Antwort kommt neu und ganz.
+          anhaengen(g, fertig.nachrichten || []);
+          Object.assign(lauf, { text: '', gedanken: '', denkt: false, werkzeug: null, berater: false });
           g.hintergrund = { stapel: fertig.hintergrund, seit: Date.now() };
           if (gibtEs(g)) await merke(g);
         }
@@ -1263,12 +1278,7 @@ async function antwortHolen(g) {
         if ((fertig.ereignisse || []).some((e) => e.t === 'gemerkt' || e.t === 'vergessen')) ladeGedaechtnis();
       }
       if (Array.isArray(fertig.nachrichten) && fertig.nachrichten.length) {
-        // Mit eigenen Werkzeugen (Gedächtnis, Artefakt) mehrere Nachrichten
-        const vorher = g.nachrichten.length;
-        for (const n of fertig.nachrichten) g.nachrichten.push({ role: n.role, content: n.content });
-        // Ein neues Artefakt geht wie bei Claude gleich auf
-        const neu = artefakteIn(g.nachrichten).filter((a) => a.index >= vorher).at(-1);
-        if (neu && zustand.aktuell?.id === g.id) zustand.artefakt = { index: neu.index, nr: neu.nr };
+        anhaengen(g, fertig.nachrichten);
       } else if (Array.isArray(fertig.inhalt) && fertig.inhalt.length) {
         g.nachrichten.push({ role: 'assistant', content: fertig.inhalt });
       }
@@ -1332,6 +1342,15 @@ async function antwortHolen(g) {
   }
   if (zustand.aktuell?.id === g.id) zeichneGespraech();
   if (!document.hidden) nachholen();
+}
+
+/* Neue Nachrichten ans Gespräch hängen – mit eigenen Werkzeugen (Gedächtnis,
+ * Artefakt) mehrere. Ein neues Artefakt geht wie bei Claude gleich auf. */
+function anhaengen(g, nachrichten) {
+  const vorher = g.nachrichten.length;
+  for (const n of nachrichten) g.nachrichten.push({ role: n.role, content: n.content });
+  const neu = artefakteIn(g.nachrichten).filter((a) => a.index >= vorher).at(-1);
+  if (neu && zustand.aktuell?.id === g.id) zustand.artefakt = { index: neu.index, nr: neu.nr };
 }
 
 /* Fragt alle paar Sekunden nach, bis der Auftrag fertig ist. Ohne Netz oder

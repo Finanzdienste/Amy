@@ -13,6 +13,8 @@
  *
  * Steuerwörter in der letzten Frage:
  *   „langsam“   die Antwort kommt in vielen kleinen Stücken (für „Stopp“)
+ *   „endlos“    die Antwort tröpfelt über Minuten (für den Umstieg in den
+ *               Hintergrund)
  *   „xss“       die Antwort enthält HTML, das nicht ausgeführt werden darf
  *   „beispiel“  eine längere Antwort mit allem, was Markdown hergibt
  *   „berater“   Opus fragt erst den Berater (advisor), dann kommt der Text
@@ -362,6 +364,7 @@ export async function starteAttrappe() {
       if (/xss/i.test(frage)) text = 'Hier <img src=x onerror="window.__xss=1"> und <script>window.__xss=2</script> Ende.';
       if (/beispiel/i.test(frage)) text = BEISPIEL;
       const langsam = /langsam/i.test(frage);
+      const endlos = /endlos/i.test(frage);
       const berater = /berater|pause/i.test(frage);
       const pausiert = /pause/i.test(frage) && !fortsetzung;
       // Eigene Werkzeuge: „merk dir“ → erinnerung, „brief“ → artefakt. Kommt
@@ -383,7 +386,8 @@ export async function starteAttrappe() {
       // „rechne“: Claude führt Code aus und erzeugt ein Diagramm
       const rechnet = /rechne/i.test(frage) && !fortsetzung && hat('code_execution');
 
-      const stuecke = langsam ? Array.from({ length: 200 }, (_, i) => `Wort${i} `) : text.match(/.{1,12}/gs);
+      const stuecke = endlos ? Array.from({ length: 5000 }, (_, i) => `Wort${i} `)
+        : langsam ? Array.from({ length: 200 }, (_, i) => `Wort${i} `) : text.match(/.{1,12}/gs);
 
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'request-id': `req_${nr}` });
       const sende = (typ, daten) => res.write(`event: ${typ}\ndata: ${JSON.stringify({ type: typ, ...daten })}\n\n`);
@@ -483,7 +487,7 @@ export async function starteAttrappe() {
       for (const s of stuecke) {
         if (res.destroyed) return;
         sende('content_block_delta', { index, delta: { type: 'text_delta', text: s } });
-        await warte(langsam ? 40 : 5);
+        await warte(langsam || endlos ? 40 : 5);
       }
       sende('content_block_stop', { index });
       const usage = { output_tokens: 500, ...(sucht ? { server_tool_use: { web_search_requests: 1 } } : {}) };

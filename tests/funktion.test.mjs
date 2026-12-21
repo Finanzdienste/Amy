@@ -487,7 +487,7 @@ test('Abbruch durch die App bricht auch die Anfrage an die API ab', async () => 
   assert.equal(eintrag.fertig, false);
 });
 
-test('Viel Aufwand: im Hintergrund als Stapel-Auftrag, die App fragt nach, Kosten halb und nur einmal (20.12.2026)', async () => {
+test('Alte App, viel Aufwand: gleich im Hintergrund als Stapel-Auftrag, die App fragt nach, Kosten halb und nur einmal (20.12.2026)', async () => {
   const vorher = attrappe.anfragen.length;
   const vorherKosten = attrappe.kosten.length;
   attrappe.steuerung.stapelRunden = 2;
@@ -609,4 +609,70 @@ test('Protokoll: Ablauf einer Frage und Meldungen der App, ohne Inhalte (21.12.2
   assert.equal(attrappe.protokoll.length, anzahl);
   await post(funktion.url, { token: 'tok-gefaelscht', koerper: frageAn('Hallo') });
   assert.equal(attrappe.protokoll.at(-1).ereignis, 'anmeldung-abgelaufen');
+});
+
+test('Erst live, dann im Hintergrund: zu lange Antworten steigen um, fertige Werkzeugrunden gehen mit (21.12.2026)', async () => {
+  const kurz = await starteFunktion({ attrappe: attrappe.url, erlaubt: [AMY], urspruenge: [URSPRUNG], umstieg: 1500 });
+  try {
+    const frag = (text, mehr = {}) => post(kurz.url, { token: `tok-${AMY}`, koerper: {
+      fassung: '20', kontext: { aufwand: 'xhigh', modell: 'claude-fable-5-2', ...mehr }, nachrichten: [{ role: 'user', content: text }] } });
+
+    // Kurz: live wie immer, auch mit „Sehr hoch“, kein Auftrag
+    const stapelVorher = attrappe.stapel.size;
+    const kurzE = await ereignisse(await frag('Kurze Frage'));
+    assert.ok(kurzE.some((e) => e.t === 'fertig'));
+    assert.equal(attrappe.stapel.size, stapelVorher);
+
+    // Zu lang: erst Live-Text, dann der Umstieg mit einer Auftragsnummer
+    const protVorher = attrappe.protokoll.length;
+    const e = await ereignisse(await frag('Fass mein Skript zusammen, endlos'));
+    const live = attrappe.anfragen.at(-1);
+    assert.ok(e.some((x) => x.t === 'text'), 'erst live');
+    const um = e.at(-1);
+    assert.equal(um.t, 'hintergrund');
+    assert.match(um.stapel, /^msgbatch_/);
+    assert.deepEqual(um.nachrichten, []);
+    assert.ok(!e.some((x) => x.t === 'fertig' || x.t === 'fehler'));
+    for (let i = 0; i < 40 && !live.abgebrochen; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(live.abgebrochen, true, 'der Live-Teil wird abgebrochen');
+    const s = attrappe.stapel.get(um.stapel);
+    assert.deepEqual(s.params.messages, [{ role: 'user', content: 'Fass mein Skript zusammen, endlos' }]);
+    assert.deepEqual(s.params.output_config, { effort: 'xhigh' });
+    assert.equal(s.params.fallbacks, undefined);
+    for (let i = 0; i < 40 && !attrappe.protokoll.slice(protVorher).some((z) => z.ereignis === 'umstieg'); i++) await new Promise((r) => setTimeout(r, 50));
+    const z = attrappe.protokoll.slice(protVorher).find((x) => x.ereignis === 'umstieg');
+    assert.match(z.detail, /^stapel=\w{8} zeichen=\d+ runden=0$/);
+    assert.equal(z.fassung, '20');
+
+    // Werkzeug schon live benutzt: Aufruf und Ergebnis gehen mit
+    const w = await ereignisse(await frag('Schreib einen Brief, endlos'));
+    const wu = w.at(-1);
+    assert.equal(wu.t, 'hintergrund');
+    assert.deepEqual(wu.nachrichten.map((n) => n.role), ['assistant', 'user']);
+    assert.equal(wu.nachrichten[1].content[0].type, 'tool_result');
+    const ws = attrappe.stapel.get(wu.stapel);
+    assert.equal(ws.params.messages.length, 3);
+    assert.equal(ws.params.messages.at(-1).content[0].type, 'tool_result');
+
+    // Mit Ultracode kein Umstieg (die Helfer kann ein Stapel nicht ausführen)
+    const ctrl = new AbortController();
+    const u = await fetch(kurz.url, {
+      method: 'POST', signal: ctrl.signal,
+      headers: { Authorization: `Bearer tok-${AMY}`, 'Content-Type': 'application/json', Origin: URSPRUNG },
+      body: JSON.stringify({ fassung: '20', kontext: { aufwand: 'high', modell: 'claude-opus-5-5', ultracode: true }, nachrichten: [{ role: 'user', content: 'Noch mehr, endlos' }] }),
+    });
+    const leser = u.body.getReader();
+    let text = '';
+    const ende = Date.now() + 3000;
+    while (Date.now() < ende) {
+      const { value, done } = await Promise.race([leser.read(), new Promise((r) => setTimeout(() => r({}), ende - Date.now()))]);
+      if (done) break;
+      if (value) text += new TextDecoder().decode(value);
+    }
+    ctrl.abort();
+    assert.match(text, /"t":"text"/);
+    assert.doesNotMatch(text, /"t":"hintergrund"/);
+  } finally {
+    await kurz.schliessen();
+  }
 });
