@@ -574,3 +574,39 @@ test('Viel Aufwand: im Hintergrund als Stapel-Auftrag, die App fragt nach, Koste
   assert.equal(live.at(-1).t, 'fertig');
   attrappe.steuerung.stapelRunden = 1;
 });
+
+test('Protokoll: Ablauf einer Frage und Meldungen der App, ohne Inhalte (21.12.2026)', async () => {
+  const vorher = attrappe.protokoll.length;
+  const geheim = 'Mein geheimes Tagebuch';
+  const antwort = await post(funktion.url, { token: `tok-${AMY}`, koerper: { ...frageAn(geheim), fassung: '19' } });
+  await ereignisse(antwort);
+  // Die Zeile „fertig“ wird nach dem Strom geschrieben
+  for (let i = 0; i < 50 && !attrappe.protokoll.slice(vorher).some((z) => z.ereignis === 'fertig'); i++) await new Promise((r) => setTimeout(r, 50));
+  const lauf = attrappe.protokoll.slice(vorher);
+  assert.deepEqual(lauf.map((z) => z.ereignis), ['start', 'erstes-zeichen', 'fertig']);
+  assert.equal(new Set(lauf.map((z) => z.lauf)).size, 1, 'ein Kennzeichen je Frage');
+  for (const z of lauf) {
+    assert.equal(z.nutzer, AMY);
+    assert.equal(z.fassung, '19');
+    assert.equal(z.modell, 'claude-opus-5-5');
+    assert.ok(Number.isInteger(z.ms) && z.ms >= 0);
+  }
+  assert.match(lauf[0].detail, /nachrichten=1 kb=\d+/);
+  assert.match(lauf[2].detail, /stop=end_turn/);
+
+  // Was die App meldet
+  const meldung = await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'protokoll', fassung: '19', lauf: 'abc123', ereignis: 'fehler', detail: 'text=Die Verbindung ist abgerissen. nach=151s', modell: 'claude-fable-5-2', aufwand: 'high' } });
+  assert.equal(meldung.status, 200);
+  const z = attrappe.protokoll.at(-1);
+  assert.equal(z.ereignis, 'app:fehler');
+  assert.equal(z.lauf, 'abc123');
+  assert.equal(z.aufwand, 'high');
+  assert.ok(!JSON.stringify(attrappe.protokoll.slice(vorher)).includes(geheim), 'kein Inhalt im Protokoll');
+
+  // Nicht freigeschaltet: keine Meldung; abgelaufene Anmeldung wird vermerkt
+  const anzahl = attrappe.protokoll.length;
+  assert.equal((await post(funktion.url, { token: `tok-${GAST}`, koerper: { art: 'protokoll', ereignis: 'x' } })).status, 403);
+  assert.equal(attrappe.protokoll.length, anzahl);
+  await post(funktion.url, { token: 'tok-gefaelscht', koerper: frageAn('Hallo') });
+  assert.equal(attrappe.protokoll.at(-1).ereignis, 'anmeldung-abgelaufen');
+});

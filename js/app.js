@@ -9,7 +9,7 @@
  */
 
 import { anmelden, abmelden, gueltigesToken, sitzung } from './auth.js';
-import { Abbruch, dateiHochladen, frage, gedaechtnis, hintergrundAbfragen, textAus, verbrauchHolen } from './api.js';
+import { Abbruch, dateiHochladen, fassungSetzen, frage, gedaechtnis, hintergrundAbfragen, protokollSenden, textAus, verbrauchHolen } from './api.js';
 import { markdownZuHtml, maskiere } from './markdown.js';
 import { alsDollar, kostenUSD } from './kosten.js';
 import { AnhangFehler, DATEN_ENDUNGEN, GRENZEN, anhaengeAus, anhangLesen, datenUrl, endungAus, inhaltMit, projektDateiLesen } from './anhaenge.js';
@@ -21,7 +21,8 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '18';
+export const FASSUNG = '19';
+fassungSetzen(FASSUNG);
 
 /* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
  * erst, wenn man selbst auf ↑ tippt. */
@@ -1200,7 +1201,11 @@ function containerFuer(g) {
 }
 
 async function antwortHolen(g) {
-  const lauf = { ctrl: new AbortController(), text: '', denkt: false, versteckt: document.hidden };
+  const lauf = {
+    ctrl: new AbortController(), text: '', denkt: false, versteckt: document.hidden,
+    start: Date.now(), kennung: Math.random().toString(36).slice(2, 10),
+    modell: g.kontext?.modell, aufwand: g.kontext?.aufwand,
+  };
   zustand.laeufe.set(g.id, lauf);
   zeichneGespraech({ ansEnde: true });
 
@@ -1298,6 +1303,12 @@ async function antwortHolen(g) {
         await abgemeldet('Die Anmeldung ist abgelaufen. Bitte neu anmelden.');
         return;
       }
+      melde(lauf, fehler instanceof Abbruch ? 'stopp' : 'fehler', [
+        fehler instanceof Abbruch ? '' : `text=${fehler.message}`,
+        fehler.status ? `status=${fehler.status}` : '',
+        `zeichen=${lauf.text.length}`, `war-versteckt=${!!lauf.versteckt}`, `jetzt-versteckt=${document.hidden}`,
+        `online=${navigator.onLine}`, g.hintergrund || lauf.hintergrund ? 'hintergrund' : 'live',
+      ].filter(Boolean).join(' '));
       if (!(fehler instanceof Abbruch) && lauf.versteckt && !teil) {
         // Das Handy hat die Verbindung gekappt, während die App im Hintergrund
         // war: noch einmal fragen, sobald sie wieder offen ist (siehe unten).
@@ -1373,12 +1384,49 @@ function nachholen() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    for (const lauf of zustand.laeufe.values()) lauf.versteckt = true;
-  } else {
-    nachholen();
+  for (const lauf of zustand.laeufe.values()) {
+    if (document.hidden) lauf.versteckt = true;
+    melde(lauf, document.hidden ? 'app-verlassen' : 'app-zurueck', `zeichen=${lauf.text.length}`);
   }
+  if (!document.hidden) nachholen();
 });
+
+/* Für das Protokoll der Funktion: was auf dem Gerät mit einer Antwort
+ * passiert ist, nie Inhalte. Klappt das Senden nicht (kein Netz), wird es
+ * gemerkt und beim nächsten Mal mitgeschickt. */
+const offeneMeldungen = [];
+async function melde(lauf, ereignis, detail) {
+  const meldung = {
+    lauf: lauf.kennung, modell: lauf.modell, aufwand: lauf.aufwand, ereignis,
+    detail: `${detail} nach=${Math.round((Date.now() - lauf.start) / 1000)}s`,
+  };
+  offeneMeldungen.push(meldung);
+  if (melde.sendet) return;
+  melde.sendet = true;
+  try {
+    await meldungenSenden();
+  } finally {
+    melde.sendet = false;
+  }
+}
+async function meldungenSenden() {
+  let token;
+  try {
+    token = await gueltigesToken();
+  } catch {
+    return;
+  }
+  if (!token) return;
+  while (offeneMeldungen.length) {
+    const m = offeneMeldungen[0];
+    try {
+      await protokollSenden({ token, ...m });
+    } catch {
+      return;
+    }
+    offeneMeldungen.shift();
+  }
+}
 
 /* ---------- Einstellungen ---------- */
 
@@ -1530,7 +1578,8 @@ function oeffneEinstellungen() {
       <h3>Konto</h3>
       <p>Angemeldet als ${maskiere(s?.nutzer?.email || '')}</p>
       <p class="klein" id="tobi-sieht">Tobi sieht in seiner Übersicht, zu welchen Uhrzeiten du Frag mal öffnest
-        und etwas fragst – nicht, was du schreibst oder was Claude antwortet.</p>
+        und etwas fragst, und ob eine Antwort geklappt hat oder abgebrochen ist – nicht, was du
+        schreibst oder was Claude antwortet.</p>
       <div class="reihe">
         <button type="button" class="knopf-leise" data-act="einfuehrung">Einführung ansehen</button>
         <button type="button" class="knopf-leise" data-act="abmelden">Abmelden</button>

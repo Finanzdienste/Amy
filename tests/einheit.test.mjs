@@ -188,3 +188,11 @@ test('Versionen: neu, wechseln, tiefer liegende bleiben beim Wechseln erhalten',
 test('Kosten: eine Websuche kostet 1 Cent extra', () => {
   assert.ok(Math.abs(kostenUSD({ input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 3 } }) - 0.03) < 1e-9);
 });
+
+test('Service Worker löscht nur eigene alte Vorräte, nicht die der anderen Apps (21.12.2026)', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const sw = await readFile(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.ok(sw.includes("namen.filter((n) => n.startsWith('fragmal-') && n !== CACHE)"));
+  assert.equal(sw.match(/caches\.delete/g).length, 1);
+  assert.match(sw, /const CACHE = `fragmal-\$\{VERSION\}`/);
+});

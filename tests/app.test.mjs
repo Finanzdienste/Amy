@@ -431,6 +431,14 @@ test('Frage ohne Antwort: Hinweis nach dem Neuladen, und nach dem Hintergrund wi
   assert.match(await seite.locator('.von-claude .md').last().innerText(), /Du hast gefragt: Bitte abreißen/);
   assert.equal(await seite.locator('.hinweis').count(), 0);
 
+  // Das Gerät meldet dem Protokoll, was passiert ist (21.12.2026), ohne Inhalte
+  const app = () => attrappe.protokoll.filter((z) => z.ereignis.startsWith('app:'));
+  for (let i = 0; i < 50 && !app().some((z) => z.ereignis === 'app:fehler'); i++) await seite.waitForTimeout(50);
+  const fehlerMeldung = app().find((z) => z.ereignis === 'app:fehler');
+  assert.match(fehlerMeldung.detail, /text=Keine Verbindung.*war-versteckt=true.*live nach=\d+s/);
+  assert.match(fehlerMeldung.fassung, /^\d+$/);
+  assert.ok(!JSON.stringify(attrappe.protokoll).includes('Bitte abreißen'), 'kein Inhalt im Protokoll');
+
   assert.deepEqual(fehler, []);
   await kontext.close();
 });
