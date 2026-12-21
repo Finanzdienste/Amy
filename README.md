@@ -229,6 +229,25 @@ Einige Einzelheiten haben Gründe, die man dem Code nicht ansieht:
   (`Boxenstopp-Linkvorschau`), versucht es nach einer Abweisung nicht
   anders, liest bei Rossmann nichts und speichert nichts; ins Protokoll
   kommt bei Fehlern nur die Website und der Status.
+- **Mitteilungen für die Sachen-App von Boxenstopp** (Funktion `sachen-push`,
+  hat mit „Frag mal“ nichts zu tun, nutzt nur dasselbe Projekt; Dezember
+  2026, Tobi: „Ja, bau Push für ihre Sachen-App ein“ – für Marielle, deren
+  Liste keine Push-Nachrichten hatte). Die Sachen-App
+  (`Boxenstopp/sachen/push.js`) meldet ein Gerät über
+  `sachen_push_melden` an (Abo beim Push-Dienst, für wen – der Name klein –,
+  die Farbe der App) oder ab; die Tabellen und Funktionen stehen in
+  `supabase/sql/sachen-push.sql`. Nachrichten schreibt nur der Betreiber, per
+  SQL in `sachen_nachricht` (`an`, `titel`, `text`); ein Auslöser stößt die
+  Funktion sofort an, dazu stündlich pg_cron (`sachen-push`, Minute 17).
+  Jede Nachricht geht an jedes Gerät dieser Person, nie doppelt (erst
+  `sachen_push_nehmen`, dann senden; schlägt es vorübergehend fehl,
+  `sachen_push_zurueck`), und wartet 14 Tage auch auf ein Gerät, das sich
+  erst später anmeldet. Ein Abo, das der Dienst nicht mehr kennt (404/410),
+  wird gelöscht; nur die Dienste von Google, Apple, Mozilla und Microsoft.
+  `POST { art: "probe", kennung }` schickt eine Probe an ein Gerät (höchstens
+  fünf am Tag), `GET` gibt den öffentlichen VAPID-Schlüssel. Das
+  Schlüsselpaar ist das von Freizeit (`freizeit_push_schluessel()`, nur für
+  die Service-Rolle). Ins Protokoll kommen nur Zahlen.
 - **Neuigkeiten.** Nach einer Neuerung zeigt die App einmal je Konto und Gerät
   ein kleines Fenster (`NEUIGKEIT` in `js/app.js`); wer gerade die Einführung
   gesehen hat, bekommt es nicht.
@@ -306,6 +325,10 @@ echt, mit Deno, wie bei Supabase.
   was abgewiesen wird (http, IP-Adressen, Internes, Rossmann, zu groß)
 - `tests/rezept-web.test.mjs`: Rezeptseiten (JSON-LD, Text, robots.txt,
   Grenzen) und die Suche mit Tavily gegen ein nachgebautes Internet
+- `tests/sachen-push.test.mjs`: die Mitteilungen der Sachen-App gegen ein
+  nachgebautes Supabase und einen nachgebauten Push-Dienst – an alle Geräte
+  der Person (verschlüsselt, VAPID), nie doppelt (auch gleichzeitig), ein
+  später angemeldetes Gerät, Abgelaufenes, tote Abos, Proben
 - `tests/funktion.test.mjs`: die Funktion allein – wer fragen darf, was an
   die API geht, Fehler, Abbruch
 - `tests/app.test.mjs`: die ganze App im Browser, vom Anmelden bis zum
@@ -318,7 +341,9 @@ echten Konfiguration).
 `supabase functions deploy amy-chat --no-verify-jwt` (und genauso
 `supabase functions deploy api-kosten --no-verify-jwt` und
 `supabase functions deploy produkt-bild --no-verify-jwt`,
-`supabase functions deploy rezept-web --no-verify-jwt`). Die Funktion prüft die
+`supabase functions deploy rezept-web --no-verify-jwt`,
+`supabase functions deploy sachen-push --no-verify-jwt` – dazu einmal
+`supabase/sql/sachen-push.sql` im SQL-Editor). Die Funktion prüft die
 Anmeldung selbst, deshalb ist die Prüfung durch die Plattform aus
 (siehe `supabase/config.toml`).
 
@@ -341,4 +366,5 @@ anpassen.
 | `js/config.js` | Adressen von Supabase und der Funktion |
 | `sw.js`, `manifest.webmanifest`, Icons | App auf dem Home-Bildschirm, Start ohne Netz |
 | `supabase/functions/amy-chat/` | die Funktion |
+| `supabase/functions/sachen-push/`, `supabase/sql/sachen-push.sql` | Mitteilungen für die Sachen-App von Boxenstopp |
 | `tests/` | die Tests |
