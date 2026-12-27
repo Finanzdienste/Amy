@@ -106,7 +106,8 @@ test('der ganze Weg mit einem freigeschalteten Konto', async () => {
 
   // Richtig
   await melde(seite, 'amy@test.de', 'geheim-amy');
-  await seite.waitForSelector('.leer h2:has-text("Worüber möchtest du reden?")');
+  // Die Startseite wie in der Claude-App: Begrüßung mit dem Namen aus der E-Mail
+  await seite.waitForSelector('.leer h2.gruss:has-text("Amy")');
 
   // Erste Frage
   const start = attrappe.anfragen.length;
@@ -193,7 +194,8 @@ test('der ganze Weg mit einem freigeschalteten Konto', async () => {
   const langsam = attrappe.anfragen.at(-1);
   for (let i = 0; i < 50 && !langsam.abgebrochen; i++) await seite.waitForTimeout(100);
   assert.equal(langsam.abgebrochen, true);
-  assert.equal(await seite.getAttribute('#senden', 'aria-label'), 'Senden');
+  // Feld leer: wieder der runde Knopf (Senden oder Sprachmodus), nicht mehr ■
+  assert.notEqual(await seite.getAttribute('#senden', 'aria-label'), 'Antwort anhalten');
 
   // Danach geht es normal weiter; die halbe Antwort steht als Text im Verlauf
   await frage(seite, 'weiter');
@@ -338,13 +340,10 @@ test('Einführung: Begrüßung, Home-Bildschirm, erste Anmeldung, „Über mich�
   await seite.click('.einf button:has-text("Los geht’s")');
   await seite.waitForSelector('.einf', { state: 'detached' });
 
-  // Leeres Gespräch mit Beispielen; ein Beispiel füllt nur das Feld
-  assert.equal(await seite.locator('.beispiel').count(), 4);
-  const vorher = attrappe.anfragen.length;
-  await seite.locator('.beispiel').first().click();
-  assert.equal(await seite.inputValue('#frage'), 'Was kann ich heute mit Nudeln, Spinat und Feta kochen?');
-  assert.equal(attrappe.anfragen.length, vorher);
-  gezaehlt = vorher;
+  // Die Startseite hat wie bei Claude keine Beispiele mehr, nur die Begrüßung
+  assert.equal(await seite.locator('.beispiel').count(), 0);
+  gezaehlt = attrappe.anfragen.length;
+  await seite.fill('#frage', 'Was kann ich heute mit Nudeln, Spinat und Feta kochen?');
   await seite.click('#senden');
   await warteAufAntwort(seite);
   assert.match(attrappe.anfragen.at(-1).koerper.system[0].text, /<ueber_mich>\nIch heiße Amy\.\n<\/ueber_mich>/);
@@ -537,13 +536,15 @@ test('Modellwahl im Eingabefeld: gilt im offenen Gespräch ab der nächsten Frag
   assert.deepEqual(await seite.$eval('#modellmenue .menue-karte', (k) => [...k.querySelectorAll('.menue-name')].map((x) => x.textContent)),
     ['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5']);
   assert.match(await seite.textContent('#modellmenue'), /Für deine schwierigsten Herausforderungen/);
-  assert.doesNotMatch(await seite.textContent('#modellmenue'), /Advisor/);
+  // Der Advisor ist ein Schalter, mit Sonnet 5.5 verfügbar
+  assert.equal(await seite.locator('#modellmenue [data-act=advisor-umschalten]:not([disabled])').count(), 1);
   assert.equal(await seite.locator('#modellmenue [data-wert=claude-opus-5]').count(), 0);
   await seite.click('#modellmenue [data-act=weitere-umschalten]');
   await seite.click('#modellmenue [data-wert=claude-opus-5]');
   await seite.waitForSelector('#knopf-modell:has-text("Opus 5 · Hoch")');
-  // Ultracode geht mit älteren Modellen nicht
+  // Ultracode und Advisor gehen mit älteren Modellen nicht
   assert.equal(await seite.locator('#modellmenue [data-act=ultracode-umschalten][disabled]').count(), 1);
+  assert.equal(await seite.locator('#modellmenue [data-act=advisor-umschalten][disabled]').count(), 1);
   await seite.click('#modellmenue [data-wert=claude-sonnet-5-5]');
   await seite.waitForSelector('#knopf-modell:has-text("Sonnet 5.5 · Hoch")');
   assert.equal(await seite.locator('#modellmenue [data-act=ultracode-umschalten][disabled]').count(), 0);
@@ -557,6 +558,20 @@ test('Modellwahl im Eingabefeld: gilt im offenen Gespräch ab der nächsten Frag
   assert.equal(k.model, 'claude-sonnet-5-5');
   assert.deepEqual(k.output_config, { effort: 'high' });
   assert.equal(k.messages.length, 3);
+  assert.ok(!k.tools.some((w) => w.name === 'advisor'), 'ohne Schalter kein Advisor');
+
+  // Advisor an: ab der nächsten Frage fragt Sonnet bei Schwierigem Fable 5.2
+  await seite.click('#knopf-modell');
+  await seite.click('#modellmenue [data-act=advisor-umschalten]');
+  await seite.waitForSelector('#modellmenue [data-act=advisor-umschalten][aria-checked=true]');
+  await seite.click('#verlauf');
+  await frage(seite, 'Dritte Frage');
+  await warteAufAntwort(seite);
+  const k3 = attrappe.anfragen.at(-1).koerper;
+  assert.deepEqual(k3.tools.find((w) => w.name === 'advisor'), {
+    type: 'advisor_20260301', name: 'advisor', model: 'claude-fable-5-2', caching: { type: 'ephemeral', ttl: '5m' },
+  });
+  assert.match(k3.system[0].text, /Berater, das Werkzeug advisor/);
   assert.deepEqual(fehler, []);
   await kontext.close();
 });
@@ -840,7 +855,9 @@ test('Projekte: anlegen, Anweisungen und Dateien, Gespräch im Projekt bekommt s
   const { seite, kontext, fehler } = await neueSeite();
   await melde(seite, 'ich@test.de', 'geheim-ich');
   await seite.click('.leiste [data-act=projekte]');
-  await seite.waitForSelector('.projekte h2:has-text("Projekte")');
+  await seite.waitForSelector('.bereich h2:has-text("Projekte")');
+  await seite.waitForSelector('.bereich-leer:has-text("Erstelle dein erstes Projekt")');
+  await seite.click('[data-act=projekt-erstellen]');
   await seite.fill('#projekt-name', 'Wohnung');
   await seite.press('#projekt-name', 'Enter');
   await seite.waitForSelector('#projekt-titel');
@@ -908,6 +925,97 @@ test('Modell und Aufwand wählen: gilt für neue Gespräche, das laufende bleibt
   assert.deepEqual(k.output_config, { effort: 'high' });
   assert.ok(!k.tools.some((t) => t.type === 'advisor_20260301'), 'Fable ohne Berater');
 
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+/* Am Handy macht Enter eine neue Zeile; abgeschickt wird mit ↑ */
+async function frageAmHandy(seite, text) {
+  gezaehlt = attrappe.anfragen.length;
+  await seite.fill('#frage', text);
+  await seite.click('#senden');
+}
+
+test('Wie die Claude-App (27.12.2026): Leiste unten, Startseite, Inkognito, Artefakte, Suche, Sprachknopf', async () => {
+  const { seite, kontext, fehler } = await neueSeite({ viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true });
+  await melde(seite, 'amy@test.de', 'geheim-amy');
+  if (await seite.locator('#neuigkeit[open]').count()) await seite.click('#neuigkeit button[value=ok]');
+  // Unten Chats, Projekte, Artefakte; Chats ist gewählt
+  assert.deepEqual(await seite.$$eval('#tabs .tab', (t) => t.map((x) => x.getAttribute('aria-label'))), ['Chats', 'Projekte', 'Artefakte']);
+  assert.equal(await seite.getAttribute('#tabs [data-tab=chats]', 'aria-current'), 'page');
+  assert.ok(await seite.isVisible('#tabs'));
+  // Leeres Feld: rechts der Sprachmodus (wenn der Browser zuhören kann), mit Text ↑
+  const hoeren = await seite.evaluate(() => Boolean(globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition));
+  assert.equal(await seite.getAttribute('#senden', 'aria-label'), hoeren ? 'Sprachmodus' : 'Senden');
+  assert.equal(await seite.locator('#knopf-diktat').count(), hoeren ? 1 : 0);
+  await seite.fill('#frage', 'x');
+  assert.equal(await seite.getAttribute('#senden', 'aria-label'), 'Senden');
+  await seite.fill('#frage', '');
+  // Schnee nur im Winter, abschaltbar
+  if ([11, 0, 1].includes(new Date().getMonth())) {
+    assert.equal(await seite.locator('canvas.schnee').count(), 1);
+    await seite.click('[data-act=schnee-umschalten]');
+    await seite.waitForSelector('canvas.schnee', { state: 'detached' });
+  } else {
+    assert.equal(await seite.locator('[data-act=schnee-umschalten]').count(), 0);
+  }
+
+  // Inkognito: ohne Gedächtnis, nicht gespeichert, nicht in der Liste
+  await seite.click('[data-act=inkognito-umschalten]');
+  await seite.waitForSelector('.inkognito-start h2:has-text("Inkognito-Chat")');
+  await frageAmHandy(seite, 'Ganz geheime Frage');
+  await warteAufAntwort(seite);
+  const ki = attrappe.anfragen.at(-1).koerper;
+  assert.ok(!ki.tools.some((w) => w.name === 'erinnerung'), 'Inkognito ohne Gedächtnis');
+  assert.equal(await seite.locator('.eintrag').count(), 0);
+  assert.ok(await seite.evaluate(() => document.body.classList.contains('inkognito')));
+  // Nach dem Neuladen ist er weg
+  await seite.reload();
+  await seite.waitForSelector('.leer.start');
+  assert.equal(await seite.locator('.eintrag').count(), 0);
+  assert.equal(await seite.locator('.inkognito-start').count(), 0);
+
+  // Ein normaler Chat mit Artefakt; die Seite Artefakte zeigt es als Kachel
+  await frageAmHandy(seite, 'Schreib einen Brief an die Hausverwaltung');
+  await warteAufAntwort(seite);
+  assert.ok(!await seite.isVisible('#tabs'), 'im Chat keine Leiste unten');
+  // Das neue Artefakt geht von selbst auf; am Handy liegt es über dem Chat
+  await seite.click('[data-act=artefakt-zu]');
+  await seite.click('.kopf [data-act=neu]');
+  await seite.click('#tabs [data-act=tab-artefakte]');
+  await seite.waitForSelector('.bereich h2:has-text("Artefakte")');
+  assert.equal(await seite.locator('.kachel').count(), 1);
+  assert.match(await seite.textContent('.kachel'), /Brief an die Hausverwaltung/);
+  await seite.click('.kachel');
+  await seite.waitForSelector('#artefakt:not([hidden]) .artefakt-titel:has-text("Brief an die Hausverwaltung")');
+  await seite.click('[data-act=artefakt-zu]');
+  // „Neues Artefakt“ unten auf der Seite
+  await seite.click('.kopf [data-act=neu]');
+  await seite.click('#tabs [data-act=tab-artefakte]');
+  assert.equal(await seite.getAttribute('#frage', 'placeholder'), 'Neues Artefakt');
+  gezaehlt = attrappe.anfragen.length;
+  await seite.fill('#frage', 'Ein Wochenplan');
+  await seite.click('#senden');
+  await warteAufAntwort(seite);
+  assert.deepEqual(attrappe.anfragen.at(-1).koerper.messages.at(-1), { role: 'user', content: 'Erstelle dafür ein Artefakt: Ein Wochenplan' });
+
+  // Suche: eigene Seite, Treffer öffnet den Chat
+  await seite.click('.kopf [data-act=neu]');
+  await seite.click('[data-act=suche-oeffnen]');
+  await seite.fill('#suche-seite', 'hausverwaltung');
+  await seite.waitForSelector('.such-treffer');
+  assert.equal(await seite.locator('.such-treffer').count(), 1);
+  await seite.click('.such-treffer');
+  await seite.waitForSelector('.von-mir .blase:has-text("Schreib einen Brief an die Hausverwaltung")');
+
+  // Der Name in der Begrüßung lässt sich ändern
+  await seite.click('[data-act=leiste]');
+  await seite.click('.leiste-fuss [data-act=einstellungen]');
+  await seite.fill('#name', 'Ames');
+  await seite.click('[data-act=ueber-mich-speichern]');
+  await seite.click('#einstellungen [value=zu]');
+  await seite.click('.kopf [data-act=neu]');
+  await seite.waitForSelector('.leer h2.gruss:has-text("Ames")');
   assert.deepEqual(fehler, []);
   await kontext.close();
 });
@@ -1033,7 +1141,8 @@ test('Menüs passen auch am Handy mit großer Schrift ganz auf den Bildschirm', 
     assert.ok(r.left >= 0 && r.right <= 360 && r.top >= 0 && r.bottom <= 700, `${menue}: ${JSON.stringify(r)}`);
     if (process.env.BILD) await seite.screenshot({ path: `${process.env.BILD}/${menue.slice(1)}.png` });
     // Am Handy liegt das Modellmenü als Blatt über allem; ein Tipp daneben schließt es
-    await seite.mouse.click(180, 30);
+    // (oben zwischen dem Menüknopf und den Knöpfen rechts)
+    await seite.mouse.click(102, 30);
     await seite.waitForSelector(`${menue}[hidden]`, { state: 'attached' });
   }
   assert.deepEqual(fehler, []);

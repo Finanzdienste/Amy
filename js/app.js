@@ -16,29 +16,22 @@ import { AnhangFehler, DATEN_ENDUNGEN, GRENZEN, anhaengeAus, anhangLesen, datenU
 import { neuesProjekt, projektHtml, projektKontext, uebersichtHtml } from './projekte.js';
 import { neueVariante, variantenAn, wechsleVariante } from './verlauf.js';
 import { artefakteIn, dateiVon, inhaltHtml, karteHtml, versionenVon, ARTEN } from './artefakt.js';
+import { schnee, schneeZeit, wenigerBewegung } from './schnee.js';
+import { hoere, kannHoeren, kannSprechen, schweige, sprich, sprechenFreischalten } from './sprache.js';
 import * as speicher from './store.js';
 import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '20';
+export const FASSUNG = '21';
 fassungSetzen(FASSUNG);
-
-/* Zum Antippen im leeren Gespräch: Füllt das Eingabefeld, abgeschickt wird
- * erst, wenn man selbst auf ↑ tippt. */
-const BEISPIELE = [
-  ['🍝', 'Was kann ich heute mit Nudeln, Spinat und Feta kochen?'],
-  ['✉️', 'Hilf mir, eine freundliche Absage für eine Einladung zu schreiben.'],
-  ['🔍', 'Erklär mir einfach, wie eine Wärmepumpe funktioniert.'],
-  ['🗺️', 'Plane mit mir ein entspanntes Wochenende am Meer.'],
-];
 
 const BEGRUESST = 'fragmal.begruesst';
 
 /* Wählbar in den Einstellungen. Die Funktion amy-chat prüft dieselbe Liste. */
 /* Die Modelle wie bei Claude: vier aktuelle, darunter „Weitere Modelle“.
- * Den Advisor gibt es nicht mehr; „claude-opus-5-5-allein“ aus der Zeit
- * davor ist einfach Opus 5.5. */
+ * „claude-opus-5-5-allein“ aus der Zeit, als der Advisor fest dabei war, ist
+ * einfach Opus 5.5. Den Advisor gibt es jetzt als Schalter im Modellmenü. */
 const MODELLE = {
   'claude-opus-5-5': { kurz: 'Opus 5.5', zeile: 'Für komplexe Arbeit und alltägliche Aufgaben' },
   'claude-fable-5-2': { kurz: 'Fable 5.2', zeile: 'Für deine schwierigsten Herausforderungen' },
@@ -49,6 +42,9 @@ const MODELLE = {
   'claude-opus-4-8': { kurz: 'Opus 4.8', zeile: 'Ein älteres Opus', aelter: true },
 };
 const ALTE_NAMEN = { 'claude-opus-5-5-allein': 'claude-opus-5-5' };
+/* Diese Modelle dürfen Fable 5.2 um Rat fragen (Advisor). Fable selbst
+ * bräuchte keinen, und Haiku und die älteren nehmen ihn nicht. */
+const MIT_ADVISOR = new Set(['claude-opus-5-5', 'claude-sonnet-5-5']);
 const modellAus = (k) => (MODELLE[ALTE_NAMEN[k] || k] ? ALTE_NAMEN[k] || k : null);
 const AUFWAENDE = {
   low: { name: 'Niedrig', text: 'Schnelle, kurze Antworten mit wenig Nachdenken.' },
@@ -98,6 +94,19 @@ const NEUIGKEITEN = [{
       Da steht dann „arbeitet im Hintergrund“, und die ganze Antwort kommt nach ein paar Minuten
       auf einmal. Du kannst die App solange schließen.</p>`,
 }];
+NEUIGKEITEN.push({
+  kennung: 'wie-claude-1',
+  titel: 'Neu: Frag mal sieht jetzt aus wie die Claude-App',
+  html: `
+    <p>Unten sind jetzt <strong>Chats, Projekte und Artefakte</strong>, wie in der Claude-App.
+      Unter „Artefakte“ findest du alles wieder, was Claude für dich gebaut oder geschrieben hat.</p>
+    <p>Oben rechts auf der Startseite: <strong>Suche</strong> und der <strong>Geist</strong> für einen
+      Inkognito-Chat – der wird nicht gespeichert, und Claude merkt sich nichts daraus.</p>
+    <p>Im Eingabefeld kannst du mit dem <strong>Mikrofon</strong> diktieren. Der runde Knopf rechts
+      startet den <strong>Sprachmodus</strong>: Du sprichst, Claude antwortet laut.</p>
+    <p>Und im Modellmenü gibt es den <strong>Advisor</strong>: Opus 5.5 oder Sonnet 5.5 fragen dann bei
+      schwierigen Stellen Fable 5.2 um Rat.</p>`,
+});
 const NEUIGKEIT = NEUIGKEITEN.at(-1);
 
 const app = document.getElementById('app');
@@ -115,9 +124,17 @@ const zustand = {
   bearbeite: null, // Index der Frage, die gerade bearbeitet wird
   artefakt: null, // { index, nr } des offenen Artefakts
   projekte: [], // projekte.js
-  ansicht: null, // null = Gespräch, 'projekte' = Übersicht, { projekt: id } = ein Projekt
+  // null = Gespräch, 'projekte' = Übersicht, { projekt: id } = ein Projekt,
+  // 'artefakte' = alle Artefakte, 'suche' = Chats durchsuchen
+  ansicht: null,
   gedaechtnisAn: true, // Claudes Gedächtnis benutzen
   erinnerungen: null, // [{ id, text, zeit }] aus der Funktion; null = noch nicht geladen
+  inkognito: false, // das nächste neue Gespräch wird nicht gespeichert (Geist oben rechts)
+  advisor: false, // Advisor-Schalter im Modellmenü
+  schnee: true, // Schnee auf der Startseite (nur im Winter)
+  name: '', // wie Claude dich nennt (Begrüßung)
+  projektSortierung: 'zuletzt', // oder 'name'
+  artefaktSuche: '',
 };
 
 const $ = (sel) => app.querySelector(sel);
@@ -230,14 +247,12 @@ async function zeigeApp() {
       <aside class="leiste" id="leiste" aria-label="Gespräche">
         <div class="leiste-kopf">
           <button type="button" class="knopf-neu" data-act="neu">
-            <span aria-hidden="true">＋</span> Neues Gespräch
+            <span aria-hidden="true">＋</span> Neuer Chat
           </button>
-          <button type="button" class="leiste-link" data-act="projekte">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>
-            Projekte</button>
+          <nav class="leiste-tabs" aria-label="Bereiche">${tabsHtml({ mitNamen: true })}</nav>
           <label class="suche">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
-            <input type="search" id="suche" placeholder="Gespräche durchsuchen" aria-label="Gespräche durchsuchen"
+            <input type="search" id="suche" placeholder="Chats durchsuchen" aria-label="Chats durchsuchen"
               autocomplete="off" enterkeyhint="search">
           </label>
         </div>
@@ -250,13 +265,11 @@ async function zeigeApp() {
       <div class="schleier" data-act="leiste-zu"></div>
       <main class="haupt">
         <header class="kopf">
-          <button type="button" class="knopf-symbol nur-schmal" data-act="leiste" aria-label="Gespräche zeigen">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          <button type="button" class="knopf-kreis nur-schmal" data-act="leiste" aria-label="Gespräche zeigen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 8h15M4.5 15h9"/></svg>
           </button>
-          <h1 class="titel" id="titel" data-act="titel-umbenennen" title="Umbenennen">Neues Gespräch</h1>
-          <button type="button" class="knopf-symbol" data-act="neu" aria-label="Neues Gespräch">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          </button>
+          <h1 class="titel" id="titel" data-act="titel-umbenennen" title="Umbenennen"></h1>
+          <div class="kopf-rechts" id="kopf-rechts"></div>
         </header>
         <div class="verlauf" id="verlauf" aria-live="polite"></div>
         <form class="eingabe" id="eingabe">
@@ -282,6 +295,9 @@ async function zeigeApp() {
                   aria-haspopup="true" aria-expanded="false"></button>
                 <div class="menue" id="modellmenue" role="menu" hidden></div>
               </div>
+              ${kannHoeren ? `<button type="button" class="knopf-mikro" id="knopf-diktat" data-act="diktat" aria-label="Diktieren" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></svg>
+              </button>` : ''}
               <button type="submit" class="knopf-senden" id="senden" aria-label="Senden">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
               </button>
@@ -289,11 +305,14 @@ async function zeigeApp() {
           </div>
           <p class="anhang-fehler" id="anhang-fehler" role="alert" hidden></p>
         </form>
+        <nav class="tabs" id="tabs" aria-label="Bereiche">${tabsHtml()}</nav>
       </main>
       <aside class="artefakt-panel" id="artefakt" aria-label="Artefakt" hidden></aside>
     </div>
     <dialog id="einstellungen" class="dialog"></dialog>
-    <dialog id="neuigkeit" class="dialog"></dialog>`;
+    <dialog id="neuigkeit" class="dialog"></dialog>
+    <dialog id="projekt-dialog" class="dialog"></dialog>
+    <dialog id="sprachmodus" class="sprachmodus" aria-label="Sprachmodus"></dialog>`;
 
   const id = nutzerId();
   const [gespraeche, ueberMich, eingefuehrt, modell, aufwand, neuigkeit, websuche] = await Promise.all([
@@ -309,6 +328,11 @@ async function zeigeApp() {
   zustand.ultracode = (await speicher.holeEinstellung(id, 'ultracode')) === true;
   zustand.code = (await speicher.holeEinstellung(id, 'code')) !== false;
   zustand.gedaechtnisAn = (await speicher.holeEinstellung(id, 'gedaechtnisAn')) !== false;
+  zustand.advisor = (await speicher.holeEinstellung(id, 'advisor')) === true;
+  zustand.schnee = (await speicher.holeEinstellung(id, 'schnee')) ?? !wenigerBewegung();
+  zustand.name = (await speicher.holeEinstellung(id, 'name')) ?? nameAusEmail(sitzung()?.nutzer?.email);
+  zustand.projektSortierung = (await speicher.holeEinstellung(id, 'projektSortierung')) === 'name' ? 'name' : 'zuletzt';
+  zustand.inkognito = false;
   zustand.projekte = (await speicher.holeEinstellung(id, 'projekte')) || [];
   zustand.ansicht = null;
   ladeGedaechtnis();
@@ -320,7 +344,10 @@ async function zeigeApp() {
   speicher.dauerhaftBitten();
 
   const feld = $('#frage');
-  feld.addEventListener('input', () => passeHoeheAn(feld));
+  feld.addEventListener('input', () => {
+    passeHoeheAn(feld);
+    zeichneSendeknopf();
+  });
   feld.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !grob) {
       e.preventDefault();
@@ -334,8 +361,13 @@ async function zeigeApp() {
       lauf.ctrl.abort();
       return;
     }
+    diktat?.stopp();
     const text = feld.value;
-    if (!text.trim() && !zustand.anhaenge.length) return;
+    if (!text.trim() && !zustand.anhaenge.length) {
+      // Leeres Feld: Der runde Knopf startet wie bei Claude den Sprachmodus
+      if (kannHoeren && e.submitter?.id === 'senden') starteSprachmodus();
+      return;
+    }
     if (zustand.anhaenge.some((a) => a.laedt)) {
       zeigeAnhangFehler('Einen Moment, die Datei wird noch hochgeladen.');
       return;
@@ -507,25 +539,203 @@ async function umbenennenFertig(speichern) {
 
 /* ---------- Gespräch ---------- */
 
+/* ---------- Rahmen wie in der Claude-App ---------- */
+
+const ICONS = {
+  chats: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 9.5h3a2.5 2.5 0 0 1 2.5 2.5v6.5l-2.5-1.8h-3.5A2.5 2.5 0 0 1 11.5 14.2"/><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h6A2.5 2.5 0 0 1 15 6.5v4a2.5 2.5 0 0 1-2.5 2.5H8l-4 3z"/></svg>',
+  projekte: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8M6 7h12"/><rect x="4" y="10" width="16" height="10" rx="2.5"/></svg>',
+  artefakte: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="11" height="13" rx="2.2"/><path d="M9 4.5h8.5A2.5 2.5 0 0 1 20 7v10"/></svg>',
+  suche: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
+  geist: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 20V11a6.5 6.5 0 0 1 13 0v9l-2.2-1.6-2.1 1.6-2.2-1.6-2.2 1.6-2.1-1.6z"/><circle cx="9.7" cy="11" r=".9" class="voll"/><circle cx="14.3" cy="11" r=".9" class="voll"/></svg>',
+  schnee: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2M3.6 10.6l3.1.6-.9 3M20.4 13.4l-3.1-.6.9-3M5.8 10l.9 3-3.1.6M18.2 14l-.9-3 3.1-.6"/></svg>',
+  stift: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V12"/><path d="M17.5 3.8a1.8 1.8 0 0 1 2.6 2.6L12.5 14l-3.3.8.8-3.3z"/></svg>',
+  sortieren: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M7.5 12h9M10.5 17h3"/></svg>',
+};
+
+const TABS = [
+  { tab: 'chats', act: 'tab-chats', name: 'Chats' },
+  { tab: 'projekte', act: 'projekte', name: 'Projekte' },
+  { tab: 'artefakte', act: 'tab-artefakte', name: 'Artefakte' },
+];
+
+function tabJetzt() {
+  const a = zustand.ansicht;
+  if (a === 'projekte' || a?.projekt) return 'projekte';
+  if (a === 'artefakte') return 'artefakte';
+  return 'chats';
+}
+
+function tabsHtml({ mitNamen = false } = {}) {
+  return TABS.map((t) => `<button type="button" class="tab" data-act="${t.act}" data-tab="${t.tab}"
+    ${mitNamen ? '' : `aria-label="${t.name}"`}>${ICONS[t.tab]}${mitNamen ? `<span>${t.name}</span>` : ''}</button>`).join('');
+}
+
+/* Wie die Seite gerade aussieht: Startseite (neuer Chat), ein Chat, eine
+ * Bereichsseite (Projekte, Artefakte) oder die Suche. Danach richten sich
+ * Kopf, Eingabefeld und die Leiste unten. */
+function artJetzt() {
+  const a = zustand.ansicht;
+  if (a === 'suche') return 'suche';
+  if (a) return 'bereich';
+  return zustand.aktuell?.nachrichten.length ? 'chat' : 'start';
+}
+
+function kopfKnoepfe(art) {
+  const knopf = (act, icon, label, gedrueckt) => `<button type="button" class="knopf-kreis" data-act="${act}" aria-label="${label}"${
+    gedrueckt === undefined ? '' : ` aria-pressed="${gedrueckt}"`}>${ICONS[icon]}</button>`;
+  if (art === 'start') {
+    return `<div class="kreis-gruppe">${knopf('suche-oeffnen', 'suche', 'Chats durchsuchen')}${
+      schneeZeit() ? knopf('schnee-umschalten', 'schnee', 'Schnee', zustand.schnee) : ''}${
+      knopf('inkognito-umschalten', 'geist', 'Inkognito-Chat', zustand.inkognito)}</div>`;
+  }
+  if (art === 'chat') return knopf('neu', 'stift', 'Neuer Chat');
+  if (zustand.ansicht === 'projekte' && zustand.projekte.length > 1) {
+    return knopf('projekte-sortieren', 'sortieren', zustand.projektSortierung === 'name' ? 'Sortiert nach Name' : 'Sortiert nach zuletzt bearbeitet');
+  }
+  return '';
+}
+
+function zeichneRahmen() {
+  const art = artJetzt();
+  document.body.dataset.ansicht = art;
+  const inkognito = Boolean(zustand.aktuell?.inkognito || (art === 'start' && zustand.inkognito));
+  document.body.classList.toggle('inkognito', inkognito);
+  const tab = tabJetzt();
+  for (const k of app.querySelectorAll('[data-tab]')) {
+    if (k.dataset.tab === tab) k.setAttribute('aria-current', 'page');
+    else k.removeAttribute('aria-current');
+  }
+  const rechts = $('#kopf-rechts');
+  if (rechts) rechts.innerHTML = kopfKnoepfe(art);
+  const eingabe = $('#eingabe');
+  if (eingabe) eingabe.hidden = zustand.ansicht === 'projekte' || zustand.ansicht === 'suche';
+  schnee(art === 'start' && !inkognito && schneeZeit() && zustand.schnee);
+}
+
+/* Der Vorname aus der E-Mail, bis man in den Einstellungen einen anderen
+ * Namen einträgt: „amy.mueller@…“ → „Amy“. */
+function nameAusEmail(email) {
+  const teil = String(email || '').split('@')[0].match(/^[a-zäöüß]+/i)?.[0] || '';
+  return teil.length > 1 ? teil[0].toLocaleUpperCase('de') + teil.slice(1).toLocaleLowerCase('de') : '';
+}
+
+/* Die Begrüßung, je nach Tageszeit, einmal je Öffnen ausgewürfelt. */
+function grussText() {
+  const n = zustand.name ? `, ${zustand.name}` : '';
+  const h = new Date().getHours();
+  const auswahl = h < 5 ? [`Noch wach${n}?`, `Gute Nacht${n}`]
+    : h < 11 ? [`Guten Morgen${n}`, `Schönen Morgen${n}`]
+      : h < 18 ? [`Hallo${n}`, `Schön, dass du da bist${n}`]
+        : h < 23 ? [`Guten Abend${n}`, `Schönen Abend${n}`]
+          : [`Noch wach${n}?`];
+  if (zustand.gespraeche.length) auswahl.push(`Wieder am Start${n}`);
+  zustand.grussWurf ??= Math.random();
+  return auswahl[Math.floor(zustand.grussWurf * auswahl.length)];
+}
+
+const ZEICHEN = `<svg class="start-zeichen" viewBox="0 0 48 48" aria-hidden="true">
+  <path d="M10 9h28a6 6 0 0 1 6 6v15a6 6 0 0 1-6 6H24l-9 7v-7h-5a6 6 0 0 1-6-6V15a6 6 0 0 1 6-6z"/>
+  <circle cx="16.5" cy="22.5" r="2.6"/><circle cx="24" cy="22.5" r="2.6"/><circle cx="31.5" cy="22.5" r="2.6"/></svg>`;
+
 function leererZustand() {
+  if (zustand.inkognito) {
+    return `
+    <div class="leer start inkognito-start">
+      <span class="start-geist">${ICONS.geist}</span>
+      <h2 class="gruss">Inkognito-Chat</h2>
+      <p>Dieser Chat wird nicht gespeichert und erscheint nicht in deinen Chats. Claude merkt sich
+        nichts daraus und benutzt dein Gedächtnis nicht.</p>
+    </div>`;
+  }
   const tipp = istIOS() && !istInstalliert()
     ? `<p class="tipp">Tipp: Über <strong>Teilen → Zum Home-Bildschirm</strong> wird daraus eine App.
        Dann löscht Safari die Gespräche auch nicht, wenn du sie eine Weile nicht nutzt.</p>`
     : '';
-  const ueber = zustand.ueberMich.trim()
-    ? ''
-    : `<p class="tipp">Unter <button type="button" class="link" data-act="einstellungen">Über mich</button>
-       kannst du Claude ein paar Dinge über dich mitgeben, die es in jedem neuen Gespräch weiß.</p>`;
-  const beispiele = BEISPIELE.map(([bild, text]) =>
-    `<button type="button" class="beispiel" data-act="beispiel" data-text="${maskiere(text)}">
-      <span aria-hidden="true">${bild}</span> ${maskiere(text)}</button>`).join('');
   return `
-    <div class="leer">
-      <h2>Worüber möchtest du reden?</h2>
-      <p>Frag, was du wissen willst, lass dir etwas erklären, schreiben oder durchdenken.</p>
-      <div class="beispiele">${beispiele}</div>
-      ${ueber}${tipp}
+    <div class="leer start">
+      ${ZEICHEN}
+      <h2 class="gruss">${maskiere(grussText())}</h2>
+      ${tipp}
     </div>`;
+}
+
+/* Alle Artefakte aus allen Chats, von jedem die neueste Version. */
+function alleArtefakte() {
+  const liste = [];
+  for (const g of zustand.gespraeche) {
+    const neueste = new Map();
+    for (const a of artefakteIn(g.nachrichten)) neueste.set(a.titel, a);
+    for (const a of [...neueste.values()].reverse()) liste.push({ g, a });
+  }
+  return liste;
+}
+
+function vorschauHtml(a, mitRahmen) {
+  if ((a.art === 'html' || a.art === 'svg') && mitRahmen) {
+    const seite = a.art === 'svg'
+      ? `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#fff}svg{max-width:100%;max-height:100%}</style>${a.inhalt}`
+      : a.inhalt;
+    return `<iframe class="kachel-rahmen" tabindex="-1" aria-hidden="true" sandbox="${a.art === 'html' ? 'allow-scripts' : ''}"
+      loading="lazy" srcdoc="${maskiere(seite)}"></iframe>`;
+  }
+  const text = a.inhalt.slice(0, 600);
+  return a.art === 'dokument'
+    ? `<div class="kachel-text-vorschau md">${markdownZuHtml(text)}</div>`
+    : `<pre class="kachel-code">${maskiere(text)}</pre>`;
+}
+
+function kachelnHtml() {
+  const s = zustand.artefaktSuche.trim().toLocaleLowerCase('de');
+  const alle = alleArtefakte().filter(({ a }) => !s || a.titel.toLocaleLowerCase('de').includes(s));
+  const kacheln = alle.map(({ g, a }, i) => `
+    <button type="button" class="kachel" data-act="artefakt-aus-liste" data-id="${g.id}" data-index="${a.index}" data-nr="${a.nr}">
+      <span class="kachel-vorschau">${vorschauHtml(a, i < 12)}</span>
+      <span class="kachel-unten"><strong>${maskiere(a.titel)}</strong>
+        <span>${ARTEN[a.art].name} · ${maskiere(new Date(g.geaendert).toLocaleDateString('de-DE', { day: 'numeric', month: 'short' }))}</span></span>
+    </button>`).join('');
+  const leer = s
+    ? `<p class="liste-leer">Nichts gefunden für „${maskiere(zustand.artefaktSuche.trim())}“.</p>`
+    : `<div class="bereich-leer">
+        <span class="bereich-symbol">${ICONS.artefakte}</span>
+        <h3>Noch keine Artefakte</h3>
+        <p>Wenn Claude etwas für dich baut oder schreibt – einen Brief, einen Plan, eine kleine Webseite
+          oder eine Grafik –, findest du es hier wieder. Beschreib unten, was du brauchst.</p>
+      </div>`;
+  return kacheln || leer;
+}
+
+function artefakteSeiteHtml() {
+  return `<div class="bereich">
+    <h2 class="gross-titel">Artefakte</h2>
+    <div class="blatt">
+      ${alleArtefakte().length ? `<label class="suche">${ICONS.suche}
+        <input type="search" id="artefakt-suche" placeholder="Artefakte durchsuchen" aria-label="Artefakte durchsuchen"
+          value="${maskiere(zustand.artefaktSuche)}" autocomplete="off" enterkeyhint="search"></label>` : ''}
+      <div class="kacheln" id="kacheln">${kachelnHtml()}</div>
+    </div>
+  </div>`;
+}
+
+function suchTrefferHtml() {
+  const such = zustand.suche.trim();
+  if (!such) return '<p class="liste-leer">Tippe, um in deinen Chats zu suchen.</p>';
+  const treffer = zustand.gespraeche.filter((g) => passtZurSuche(g, such));
+  if (!treffer.length) return `<p class="liste-leer">Nichts gefunden für „${maskiere(such)}“.</p>`;
+  return treffer.map((g) => `<button type="button" class="such-treffer" data-act="oeffne" data-id="${g.id}">
+    <strong>${maskiere(g.titel || 'Ohne Titel')}</strong><span>${maskiere(gruppeVon(g.geaendert))}</span></button>`).join('');
+}
+
+function suchSeiteHtml() {
+  return `<div class="bereich such-seite">
+    <div class="such-kopf">
+      <button type="button" class="knopf-kreis" data-act="tab-chats" aria-label="Zurück">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <label class="suche">${ICONS.suche}
+        <input type="search" id="suche-seite" placeholder="Chats durchsuchen" aria-label="Chats durchsuchen"
+          value="${maskiere(zustand.suche)}" autocomplete="off" enterkeyhint="search"></label>
+    </div>
+    <div class="such-liste" id="such-liste">${suchTrefferHtml()}</div>
+  </div>`;
 }
 
 function anhangHtml(a, { weg = null } = {}) {
@@ -823,38 +1033,56 @@ async function speichereProjekte() {
   await speicher.setzeEinstellung(nutzerId(), 'projekte', zustand.projekte);
 }
 
-/* Die Projektübersicht oder eine Projektseite statt eines Gesprächs */
-function zeichneProjektansicht(verlauf) {
+/* Eine Bereichsseite statt eines Gesprächs: Projekte, ein Projekt,
+ * Artefakte oder die Suche */
+function zeichneSeite(verlauf) {
+  const a = zustand.ansicht;
   const p = aktuellesProjekt();
-  const seite = zustand.ansicht === 'projekte' || !p
-    ? uebersichtHtml(zustand.projekte, zustand.gespraeche)
-    : projektHtml(p, zustand.gespraeche);
-  $('#titel').textContent = zustand.ansicht === 'projekte' || !p ? 'Projekte' : p.name;
-  document.title = 'Projekte · Frag mal';
-  verlauf.innerHTML = `<div class="verlauf-in">${seite}</div>`;
+  let seite;
+  let titel = '';
+  if (a === 'artefakte') {
+    seite = artefakteSeiteHtml();
+    document.title = 'Artefakte · Frag mal';
+    $('#frage').placeholder = 'Neues Artefakt';
+  } else if (a === 'suche') {
+    seite = suchSeiteHtml();
+    document.title = 'Suchen · Frag mal';
+  } else if (a === 'projekte' || !p) {
+    seite = uebersichtHtml(zustand.projekte, zustand.gespraeche, zustand.projektSortierung);
+    document.title = 'Projekte · Frag mal';
+  } else {
+    seite = `<div class="verlauf-in">${projektHtml(p, zustand.gespraeche)}</div>`;
+    titel = p.name;
+    document.title = `${p.name} · Frag mal`;
+    $('#frage').placeholder = `Neuer Chat in „${p.name}“`;
+  }
+  $('#titel').textContent = titel;
+  verlauf.innerHTML = seite;
   verlauf.scrollTop = 0;
-  $('#frage').placeholder = p && zustand.ansicht !== 'projekte' ? `Neues Gespräch in „${p.name}“ …` : 'Schreib etwas …';
   zeichneSendeknopf();
   zeichneModellknopf();
   zeichneArtefakt();
+  zeichneRahmen();
+  if (a === 'suche' && !grob) $('#suche-seite')?.focus();
 }
 
 function zeichneGespraech({ ansEnde = false } = {}) {
   const verlauf = $('#verlauf');
   if (!verlauf) return;
   if (zustand.ansicht) {
-    zeichneProjektansicht(verlauf);
+    zeichneSeite(verlauf);
     return;
   }
-  $('#frage').placeholder = 'Schreib etwas …';
   const g = zustand.aktuell;
+  $('#frage').placeholder = g?.inkognito || (!g && zustand.inkognito) ? 'Inkognito fragen' : 'Claude fragen';
   const bleibUnten = ansEnde || amEnde(verlauf);
   const projekt = g?.projekt ? zustand.projekte.find((p) => p.id === g.projekt) : null;
-  $('#titel').textContent = `${projekt ? `${projekt.name} › ` : ''}${g?.titel || 'Neues Gespräch'}`;
+  $('#titel').textContent = g?.nachrichten.length ? `${projekt ? `${projekt.name} › ` : ''}${g.titel || 'Ohne Titel'}` : '';
   document.title = g?.titel ? `${g.titel} · Frag mal` : 'Frag mal';
+  zeichneRahmen();
 
   if (!g || !g.nachrichten.length) {
-    // Ein leeres Gespräch beginnt oben, mit der Überschrift
+    // Die Startseite: Begrüßung in der Mitte
     verlauf.innerHTML = leererZustand();
     verlauf.scrollTop = 0;
     zeichneSendeknopf();
@@ -904,6 +1132,7 @@ app.addEventListener('submit', async (e) => {
   const p = neuesProjekt(name);
   zustand.projekte = [p, ...zustand.projekte];
   await speichereProjekte();
+  $('#projekt-dialog')?.close();
   zustand.ansicht = { projekt: p.id };
   zeichneGespraech();
 });
@@ -1014,6 +1243,7 @@ function aktuelleWahl() {
     websuche: k ? k.websuche !== false : zustand.websuche,
     code: k ? k.code !== false : zustand.code,
     ultracode: k ? k.ultracode === true : zustand.ultracode,
+    advisor: k ? k.advisor === true : zustand.advisor,
   };
 }
 
@@ -1066,7 +1296,7 @@ function zeichneModellmenue(offen) {
   menue.hidden = !offen;
   knopf.setAttribute('aria-expanded', String(offen));
   if (!offen) return;
-  const { modell, aufwand, ultracode } = aktuelleWahl();
+  const { modell, aufwand, ultracode, advisor } = aktuelleWahl();
   const kurzName = (a) => a.name.replace(/ \(.*\)$/, '');
   const haken = '<svg class="haken" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const pfeil = (offen) => `<svg class="pfeil${offen ? ' offen' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
@@ -1110,6 +1340,13 @@ function zeichneModellmenue(offen) {
     </div>
     <p class="menue-hinweis">Für große Aufgaben. Bei älteren Modellen nicht verfügbar.</p>
     <div class="menue-karte">
+      <button type="button" role="menuitemcheckbox" aria-checked="${MIT_ADVISOR.has(modell) && advisor}" class="menue-zeile" data-act="advisor-umschalten"${MIT_ADVISOR.has(modell) ? '' : ' disabled'}>
+        Advisor
+        <span class="schalter${MIT_ADVISOR.has(modell) && advisor ? ' an' : ''}" aria-hidden="true"><span></span></span>
+      </button>
+    </div>
+    <p class="menue-hinweis">Fragt bei schwierigen Stellen Fable 5.2 um Rat. Nur mit Opus 5.5 und Sonnet 5.5.</p>
+    <div class="menue-karte">
       <button type="button" class="menue-zeile" data-act="weitere-umschalten" aria-expanded="${weitereOffen}">
         Weitere Modelle ${pfeil(weitereOffen)}
       </button>
@@ -1124,7 +1361,11 @@ async function waehle(art, wert) {
   if (art === 'websuche') zustand.websuche = Boolean(wert);
   if (art === 'ultracode') zustand.ultracode = Boolean(wert);
   if (art === 'code') zustand.code = Boolean(wert);
-  const neu = { modell: zustand.modell, aufwand: zustand.aufwand, websuche: zustand.websuche, ultracode: zustand.ultracode, code: zustand.code }[art];
+  if (art === 'advisor') zustand.advisor = Boolean(wert);
+  const neu = {
+    modell: zustand.modell, aufwand: zustand.aufwand, websuche: zustand.websuche, ultracode: zustand.ultracode,
+    code: zustand.code, advisor: zustand.advisor,
+  }[art];
   await speicher.setzeEinstellung(id, art, neu);
   const g = zustand.aktuell;
   if (g?.nachrichten.length) {
@@ -1137,21 +1378,165 @@ async function waehle(art, wert) {
   else zeichneModellmenue(true);
 }
 
+/* Der runde Knopf rechts: ↑ zum Senden, ■ zum Anhalten und, solange das
+ * Feld leer ist, wie bei Claude der Sprachmodus. */
 function zeichneSendeknopf() {
   const knopf = $('#senden');
   if (!knopf) return;
   const laeuftHier = laufHier();
+  const leer = !$('#frage')?.value.trim() && !zustand.anhaenge.length;
+  const stimme = !laeuftHier && leer && kannHoeren;
   knopf.classList.toggle('stopp', Boolean(laeuftHier));
-  knopf.setAttribute('aria-label', laeuftHier ? 'Antwort anhalten' : 'Senden');
+  knopf.classList.toggle('stimme', stimme);
+  knopf.setAttribute('aria-label', laeuftHier ? 'Antwort anhalten' : stimme ? 'Sprachmodus' : 'Senden');
   knopf.innerHTML = laeuftHier
     ? '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>'
-    : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+    : stimme
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10.5v3M8.5 8v8M12 5.5v13M15.5 8v8M19 10.5v3"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+}
+
+/* ---------- Sprechen (sprache.js) ---------- */
+
+let diktat = null;
+
+/* Mikrofon im Eingabefeld: Gesprochenes kommt als Text ins Feld. */
+function diktieren() {
+  if (diktat) {
+    diktat.stopp();
+    return;
+  }
+  const feld = $('#frage');
+  const knopf = $('#knopf-diktat');
+  const vorher = feld.value.trim() ? `${feld.value.trimEnd()} ` : '';
+  knopf?.classList.add('an');
+  knopf?.setAttribute('aria-pressed', 'true');
+  zeigeAnhangFehler('');
+  diktat = hoere({
+    dauernd: true,
+    beiText: (text) => {
+      feld.value = vorher + text;
+      passeHoeheAn(feld);
+      zeichneSendeknopf();
+    },
+    beiEnde: (fehler) => {
+      diktat = null;
+      knopf?.classList.remove('an');
+      knopf?.setAttribute('aria-pressed', 'false');
+      if (fehler === 'not-allowed' || fehler === 'service-not-allowed') {
+        zeigeAnhangFehler('Kein Zugriff aufs Mikrofon. Erlaube es in den Einstellungen des Browsers.');
+      } else if (fehler === 'network') {
+        zeigeAnhangFehler('Diktieren braucht Internet.');
+      }
+      if (!grob) feld.focus();
+    },
+  });
+}
+
+let sprachLauf = null;
+
+function sprachZustand(zustandName, status, text = '') {
+  const dialog = $('#sprachmodus');
+  if (!dialog || !sprachLauf) return;
+  sprachLauf.zustand = zustandName;
+  dialog.querySelector('.sprach-kugel').dataset.zustand = zustandName;
+  dialog.querySelector('#sprach-status').textContent = status;
+  dialog.querySelector('#sprach-text').textContent = text;
+}
+
+/* Der Text der letzten Antwort, ohne Werkzeuge */
+function letzteAntwort(g) {
+  const n = g?.nachrichten || [];
+  if (!n.length || n.at(-1).role !== 'assistant') return '';
+  const von = frageVor(n, n.length - 1) + 1;
+  return n.slice(von).filter((m) => m.role === 'assistant').map((m) => textAus(m.content)).join('\n\n').trim();
+}
+
+/* Sprachmodus wie bei Claude: zuhören, fragen, vorlesen, wieder zuhören. */
+function starteSprachmodus() {
+  const dialog = $('#sprachmodus');
+  if (!dialog || sprachLauf) return;
+  sprechenFreischalten();
+  dialog.innerHTML = `
+    <div class="sprach-in">
+      <button type="button" class="knopf-kreis sprach-zu" data-act="sprache-zu" aria-label="Sprachmodus beenden">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button type="button" class="sprach-kugel" data-act="sprach-kugel" aria-label="Zuhören oder unterbrechen"><span></span></button>
+      <p class="sprach-status" id="sprach-status" role="status"></p>
+      <p class="sprach-text" id="sprach-text"></p>
+      ${kannSprechen ? '' : '<p class="klein">Vorlesen kann dieser Browser nicht; die Antwort steht im Chat.</p>'}
+    </div>`;
+  dialog.showModal();
+  dialog.addEventListener('close', beendeSprachmodus, { once: true });
+  sprachLauf = { aktiv: true, hoeren: null, zustand: '' };
+  zuhoeren();
+}
+
+function zuhoeren() {
+  if (!sprachLauf?.aktiv) return;
+  let gehoert = '';
+  sprachZustand('hoert', 'Ich höre zu …');
+  sprachLauf.hoeren = hoere({
+    beiText: (text) => {
+      gehoert = text;
+      sprachZustand('hoert', 'Ich höre zu …', text);
+    },
+    beiEnde: async (fehler) => {
+      if (!sprachLauf?.aktiv) return;
+      sprachLauf.hoeren = null;
+      if (fehler) {
+        sprachZustand('pause', fehler === 'not-allowed' || fehler === 'service-not-allowed'
+          ? 'Kein Zugriff aufs Mikrofon. Erlaube es in den Einstellungen des Browsers.'
+          : fehler === 'network' ? 'Sprechen braucht Internet.' : 'Das hat nicht geklappt. Tippe auf den Kreis.');
+        return;
+      }
+      if (!gehoert.trim()) {
+        sprachZustand('pause', 'Tippe auf den Kreis und sprich.');
+        return;
+      }
+      sprachZustand('denkt', 'Claude denkt nach …', gehoert);
+      await senden(gehoert.trim());
+      if (!sprachLauf?.aktiv) return;
+      const antwort = letzteAntwort(zustand.aktuell);
+      if (!antwort) {
+        sprachZustand('pause', zustand.laeufe.has(zustand.aktuell?.id)
+          ? 'Das dauert länger. Die Antwort kommt gleich im Chat.'
+          : 'Darauf kam keine Antwort. Tippe auf den Kreis und versuch es noch mal.');
+        return;
+      }
+      sprachZustand('spricht', 'Claude spricht …', '');
+      await sprich(antwort);
+      zuhoeren();
+    },
+  });
+}
+
+/* Antippen: zuhören, Zuhören beenden oder Vorlesen unterbrechen */
+function sprachKugel() {
+  if (!sprachLauf) return;
+  if (sprachLauf.zustand === 'hoert') sprachLauf.hoeren?.stopp();
+  else if (sprachLauf.zustand === 'spricht') schweige();
+  else if (sprachLauf.zustand === 'pause') zuhoeren();
+}
+
+function beendeSprachmodus() {
+  if (!sprachLauf) return;
+  sprachLauf.aktiv = false;
+  sprachLauf.hoeren?.abbrechen();
+  sprachLauf = null;
+  schweige();
+  const dialog = $('#sprachmodus');
+  if (dialog?.open) dialog.close();
 }
 
 function neuesGespraech() {
   const projekt = zustand.ansicht?.projekt ? aktuellesProjekt() : null;
+  // Inkognito: nicht gespeichert, ohne Gedächtnis (wie bei Claude)
+  const inkognito = zustand.inkognito && !zustand.ansicht;
+  const gedaechtnisAn = zustand.gedaechtnisAn && !inkognito;
   return {
     ...(projekt ? { projekt: projekt.id } : {}),
+    ...(inkognito ? { inkognito: true } : {}),
     id: neueId(),
     nutzer: nutzerId(),
     titel: '',
@@ -1163,9 +1548,10 @@ function neuesGespraech() {
       websuche: zustand.websuche,
       code: zustand.code,
       ultracode: zustand.ultracode,
+      ...(zustand.advisor ? { advisor: true } : {}),
       // Wie bei Claude: Was es sich gemerkt hat, weiß es in jedem neuen Gespräch
-      gedaechtnisAn: zustand.gedaechtnisAn,
-      gedaechtnis: zustand.gedaechtnisAn ? (zustand.erinnerungen || []).map((e) => e.text) : [],
+      gedaechtnisAn,
+      gedaechtnis: gedaechtnisAn ? (zustand.erinnerungen || []).map((e) => e.text) : [],
       ...(projekt ? { projekt: projektKontext(projekt) } : {}),
     },
     nachrichten: [],
@@ -1175,6 +1561,8 @@ function neuesGespraech() {
 
 async function merke(g) {
   g.geaendert = Date.now();
+  // Ein Inkognito-Chat lebt nur, solange er offen ist
+  if (g.inkognito) return;
   await speicher.speichereGespraech(g);
   const rest = zustand.gespraeche.filter((x) => x.id !== g.id);
   zustand.gespraeche = [g, ...rest];
@@ -1183,6 +1571,8 @@ async function merke(g) {
 
 async function senden(text, anhaenge = []) {
   let g = zustand.aktuell;
+  // „Neues Artefakt“ unten auf der Seite Artefakte
+  if (zustand.ansicht === 'artefakte') text = `Erstelle dafür ein Artefakt: ${text}`;
   if (!g || zustand.ansicht) {
     g = neuesGespraech();
     zustand.aktuell = g;
@@ -1200,6 +1590,7 @@ async function senden(text, anhaenge = []) {
  * Antwort lief, oder die Person hat sich abgemeldet. Dann nicht speichern,
  * sonst käme es zurück. */
 function gibtEs(g) {
+  if (g.inkognito) return g.nutzer === nutzerId() && zustand.aktuell === g;
   return g.nutzer === nutzerId() && zustand.gespraeche.some((x) => x.id === g.id);
 }
 
@@ -1560,6 +1951,8 @@ function oeffneEinstellungen() {
       <p class="klein">Das bekommt Claude zu Beginn jedes <em>neuen</em> Gesprächs mit:
         etwa wie du heißt, was du machst, was dich interessiert oder wie du Antworten am liebsten hast.
         Laufende Gespräche behalten den Stand, mit dem sie angefangen haben.</p>
+      <label class="wahl">Wie soll Claude dich nennen?
+        <input id="name" maxlength="40" value="${maskiere(zustand.name)}" autocomplete="given-name"></label>
       <textarea id="ueber-mich" rows="7" maxlength="6000"
         placeholder="Ich heiße …, arbeite als … Ich mag kurze Antworten ohne viel Drumherum.">${maskiere(zustand.ueberMich)}</textarea>
       <div class="reihe">
@@ -1631,6 +2024,11 @@ async function speichereUeberMich() {
   const feld = $('#ueber-mich');
   zustand.ueberMich = feld.value.trim();
   await speicher.setzeEinstellung(nutzerId(), 'ueberMich', zustand.ueberMich);
+  const name = $('#name');
+  if (name) {
+    zustand.name = name.value.replace(/\s+/g, ' ').trim();
+    await speicher.setzeEinstellung(nutzerId(), 'name', zustand.name);
+  }
   const status = $('#einstellungen .gespeichert');
   status.textContent = 'Gespeichert. Gilt ab dem nächsten neuen Gespräch.';
   if (!zustand.aktuell?.nachrichten.length) zeichneGespraech();
@@ -1681,6 +2079,16 @@ app.addEventListener('input', (e) => {
   if (e.target.id === 'suche') {
     zustand.suche = e.target.value;
     zeichneListe();
+  }
+  if (e.target.id === 'suche-seite') {
+    zustand.suche = e.target.value;
+    const liste = $('#such-liste');
+    if (liste) liste.innerHTML = suchTrefferHtml();
+  }
+  if (e.target.id === 'artefakt-suche') {
+    zustand.artefaktSuche = e.target.value;
+    const kacheln = $('#kacheln');
+    if (kacheln) kacheln.innerHTML = kachelnHtml();
   }
   if (e.target.id === 'bearbeitet') passeHoeheAn(e.target);
 });
@@ -1741,6 +2149,7 @@ app.addEventListener('click', async (e) => {
   if (akt === 'waehle-modell') await waehle('modell', ziel.dataset.wert);
   if (akt === 'waehle-aufwand') await waehle('aufwand', ziel.dataset.wert);
   if (akt === 'ultracode-umschalten') await waehle('ultracode', !aktuelleWahl().ultracode);
+  if (akt === 'advisor-umschalten') await waehle('advisor', !aktuelleWahl().advisor);
   if (akt === 'aufwand-umschalten') {
     zustand.aufwandOffen = !zustand.aufwandOffen;
     zeichneModellmenue(true);
@@ -1759,14 +2168,64 @@ app.addEventListener('click', async (e) => {
     await ladeGedaechtnis({ art: 'gedaechtnis-vergessen' });
   }
 
-  if (akt === 'projekte' || akt === 'projekt-oeffnen') {
-    zustand.ansicht = akt === 'projekte' ? 'projekte' : { projekt: ziel.dataset.id };
+  if (akt === 'projekte' || akt === 'projekt-oeffnen' || akt === 'tab-artefakte' || akt === 'suche-oeffnen') {
+    zustand.ansicht = { projekte: 'projekte', 'tab-artefakte': 'artefakte', 'suche-oeffnen': 'suche' }[akt] ?? { projekt: ziel.dataset.id };
+    zustand.aktuell = null;
+    zustand.inkognito = false;
+    zeigeArtefakt(null);
+    leiste(false);
+    zeichneListe();
+    zeichneGespraech();
+  }
+  if (akt === 'tab-chats') {
+    zustand.ansicht = null;
     zustand.aktuell = null;
     zeigeArtefakt(null);
     leiste(false);
     zeichneListe();
     zeichneGespraech();
   }
+  if (akt === 'inkognito-umschalten') {
+    zustand.inkognito = !zustand.inkognito;
+    zeichneGespraech();
+  }
+  if (akt === 'schnee-umschalten') {
+    zustand.schnee = !zustand.schnee;
+    await speicher.setzeEinstellung(nutzerId(), 'schnee', zustand.schnee);
+    zeichneRahmen();
+  }
+  if (akt === 'projekte-sortieren') {
+    zustand.projektSortierung = zustand.projektSortierung === 'name' ? 'zuletzt' : 'name';
+    await speicher.setzeEinstellung(nutzerId(), 'projektSortierung', zustand.projektSortierung);
+    zeichneGespraech();
+  }
+  if (akt === 'projekt-erstellen') {
+    const dialog = $('#projekt-dialog');
+    dialog.innerHTML = `
+      <form class="einst" id="projekt-neu">
+        <div class="einst-kopf"><h2>Neues Projekt</h2>
+          <button type="button" class="knopf-symbol" data-act="projekt-dialog-zu" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <input id="projekt-name" maxlength="80" placeholder="Wie heißt das Projekt?" aria-label="Name des Projekts" autocomplete="off">
+        <div class="reihe"><button type="submit" class="knopf-haupt">Erstellen</button></div>
+      </form>`;
+    dialog.showModal();
+    $('#projekt-name').focus();
+  }
+  if (akt === 'projekt-dialog-zu') $('#projekt-dialog')?.close();
+  if (akt === 'artefakt-aus-liste') {
+    const g = zustand.gespraeche.find((x) => x.id === ziel.dataset.id);
+    if (!g) return;
+    zustand.aktuell = g;
+    zustand.ansicht = null;
+    zustand.bearbeite = null;
+    zeichneListe();
+    zeichneGespraech({ ansEnde: true });
+    zeigeArtefakt({ index: Number(ziel.dataset.index), nr: Number(ziel.dataset.nr) });
+  }
+  if (akt === 'diktat') diktieren();
+  if (akt === 'sprach-kugel') sprachKugel();
+  if (akt === 'sprache-zu') beendeSprachmodus();
   if (akt === 'projekt-datei') $('#projekt-datei')?.click();
   if (akt === 'projekt-datei-weg') {
     const p = aktuellesProjekt();
@@ -1853,7 +2312,7 @@ app.addEventListener('click', async (e) => {
     if (!g || zustand.laeufe.has(g.id)) return;
     if (wechsleVariante(g, Number(ziel.dataset.index), Number(ziel.dataset.nr))) {
       if (zustand.hinweis?.id === g.id) zustand.hinweis = null;
-      await speicher.speichereGespraech(g);
+      if (!g.inkognito) await speicher.speichereGespraech(g);
       zeichneGespraech();
     }
   }
@@ -1864,6 +2323,7 @@ app.addEventListener('click', async (e) => {
   if (akt === 'neu') {
     zustand.ansicht = null;
     zustand.aktuell = null;
+    zustand.inkognito = false;
     zustand.bearbeite = null;
     zeigeArtefakt(null);
     leiste(false);
@@ -1875,6 +2335,7 @@ app.addEventListener('click', async (e) => {
   if (akt === 'oeffne') {
     zustand.aktuell = zustand.gespraeche.find((g) => g.id === ziel.dataset.id) || null;
     zustand.ansicht = null;
+    zustand.inkognito = false;
     zustand.bearbeite = null;
     zeigeArtefakt(null);
     leiste(false);
@@ -1941,14 +2402,6 @@ app.addEventListener('click', async (e) => {
   if (akt === 'einfuehrung') {
     $('#einstellungen')?.close();
     await fuehreEin();
-  }
-
-  if (akt === 'beispiel') {
-    const feld = $('#frage');
-    feld.value = ziel.dataset.text;
-    passeHoeheAn(feld);
-    feld.focus();
-    feld.setSelectionRange(feld.value.length, feld.value.length);
   }
 
   if (akt === 'abmelden') {

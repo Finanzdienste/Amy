@@ -17,8 +17,24 @@ Console, nicht über ein Claude-Abo.
   wie die App funktioniert, was man wissen sollte (Fehler, kein Internet,
   Datenschutz), und „Über mich“ zum gleich Ausfüllen. Unter „Über mich &
   Einstellungen“ lässt sie sich wieder aufrufen.
-- **Beispiele zum Antippen** im leeren Gespräch. Sie füllen nur das
-  Eingabefeld; abgeschickt wird erst mit ↑.
+- **Aufbau wie die Claude-App (seit 27.12.2026):** Am Handy unten die Leiste
+  Chats, Projekte, Artefakte; am Rechner stehen dieselben Bereiche oben in der
+  Seitenleiste. Runde Knöpfe oben, Bereichsseiten mit großer Überschrift über
+  einem Blatt. Die Startseite zeigt nur eine Begrüßung nach Tageszeit mit dem
+  Namen (aus der E-Mail, änderbar unter „Wie soll Claude dich nennen?“).
+  Oben rechts: Suche (eine eigene Seite), im Winter die Schneeflocke (Schnee
+  an/aus, `js/schnee.js`) und der Geist für einen **Inkognito-Chat**: Der wird
+  nicht gespeichert, steht nicht in der Liste, und Claude hat kein Gedächtnis
+  darin.
+- **Sprechen (`js/sprache.js`):** Mit dem Mikrofon im Eingabefeld diktiert
+  man; der runde Knopf rechts startet bei leerem Feld den **Sprachmodus**:
+  zuhören, fragen, Antwort vorlesen, wieder zuhören. Beides nutzt, was der
+  Browser kann (Web Speech API); ohne Erkennung zeigt die App die Knöpfe
+  nicht.
+- **Artefakte als eigener Bereich:** alles, was Claude in irgendeinem Chat
+  als Artefakt angelegt hat, als Kacheln mit Vorschau (von jedem die neueste
+  Version), mit Suche. Ein Tipp öffnet den Chat mit dem Artefakt; „Neues
+  Artefakt“ unten beginnt einen Chat mit „Erstelle dafür ein Artefakt: …“.
 - **Gespräche** wie im gewohnten Chat. Die Antwort erscheint, während sie
   entsteht, und lässt sich mit dem Stopp-Knopf anhalten.
 - **Seitenleiste wie bei Claude:** Gespräche nach Heute, Gestern, Letzte
@@ -168,10 +184,12 @@ Einige Einzelheiten haben Gründe, die man dem Code nicht ansieht:
 - **Ausweichmodell.** Lehnt Opus eine Anfrage aus Sicherheitsgründen ab,
   beantwortet ein anderes Claude-Modell sie im selben Aufruf
   (`fallbacks: "default"`), statt dass die Antwort leer bleibt.
-- **Kein Advisor mehr.** Wie in der Claude-App antwortet jedes Modell
-  allein. Gespräche, in denen Opus früher Fable 5.2 um Rat gefragt hat
-  (Advisor-Werkzeug), behalten das Werkzeug, damit der verschlüsselte Rat
-  gültig bleibt; dort zeigt die App weiter „Hat Fable 5.2 um Rat gefragt“.
+- **Advisor als Schalter.** Im Modellmenü unter Ultracode: Opus 5.5 oder
+  Sonnet 5.5 fragen bei schwierigen Stellen Fable 5.2 um Rat
+  (`advisor_20260301`, `kontext.advisor`), live wie im Hintergrund (gegen die
+  echte API geprüft). Vorgabe aus; mit anderen Modellen ausgegraut.
+  Gespräche, in denen der Advisor schon geantwortet hat, behalten das
+  Werkzeug, damit der verschlüsselte Rat gültig bleibt.
 - **Modell und Aufwand wählbar.** Das Menü unter dem Eingabefeld sieht aus wie
   in der Claude-App: Opus 5.5 (Vorgabe), Fable 5.2, Sonnet 5.5 und Haiku 5.5
   mit Claudes Beschreibungen, darunter Aufwand, Ultracode („Bei älteren
@@ -380,6 +398,8 @@ anpassen.
 | `js/store.js` | Speicher auf dem Gerät |
 | `js/markdown.js` | Markdown zu sicherem HTML |
 | `js/kosten.js` | Kostenrechnung |
+| `js/projekte.js`, `js/artefakt.js`, `js/verlauf.js`, `js/anhaenge.js` | Projekte, Artefakte, Versionen, Anhänge |
+| `js/sprache.js`, `js/schnee.js` | Diktieren und Sprachmodus, Schnee auf der Startseite |
 | `js/config.js` | Adressen von Supabase und der Funktion |
 | `sw.js`, `manifest.webmanifest`, Icons | App auf dem Home-Bildschirm, Start ohne Netz |
 | `supabase/functions/amy-chat/` | die Funktion |
