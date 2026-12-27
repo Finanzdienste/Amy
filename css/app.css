@@ -17,14 +17,21 @@
   --fehler: #b5452f;
   --schatten: 0 10px 40px rgba(0, 0, 0, 0.18);
   --breite: 760px;
+  /* Wie die Claude-App: runde Knöpfe, ein Blatt unter großen Überschriften,
+     der volle Knopf rechts im Eingabefeld */
+  --kreis: #e9e6df;
+  --blatt: #ffffff;
+  --voll: #1f1e1c;
+  --voll-text: #ffffff;
+  --gruss: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', serif;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --grund: #1b1917;
-    --leiste-grund: #222019;
-    --feld: #26231f;
+    --grund: #0f0f0f;
+    --leiste-grund: #171717;
+    --feld: #1f1f1f;
     --text: #ece7df;
     --text-leise: #a39b90;
     --linie: #34302a;
@@ -39,6 +46,14 @@
     --hinweis-grund: #25221e;
     --fehler: #e07a62;
     --schatten: 0 10px 40px rgba(0, 0, 0, 0.5);
+    --kreis: #2a2a2a;
+    --blatt: #1b1b1b;
+    --voll: #f2f2f2;
+    --voll-text: #111111;
+    --linie: #2c2c2c;
+    --linie-stark: #3a3a3a;
+    --text: #f1f0ee;
+    --text-leise: #a4a29e;
     color-scheme: dark;
   }
 }
@@ -2224,4 +2239,626 @@ svg {
   margin: 0.4rem 0 0;
   color: var(--text-leise);
   max-width: 34rem;
+}
+
+
+/* ================= Wie die Claude-App (Fassung 21) ================= */
+
+.kopf {
+  border-bottom: 0;
+  gap: 0.5rem;
+  padding: calc(env(safe-area-inset-top) + 0.6rem) 0.85rem 0.5rem;
+  min-height: 4.2rem;
+}
+
+.kopf-rechts {
+  display: flex;
+  gap: 0.35rem;
+  margin-left: auto;
+}
+
+.knopf-kreis {
+  flex: none;
+  width: 3.1rem;
+  height: 3.1rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--kreis);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+}
+
+.knopf-kreis svg {
+  width: 1.45rem;
+  height: 1.45rem;
+}
+
+/* Inkognito an: Der Geist ist voll; Schnee aus: die Flocke blass */
+.knopf-kreis[data-act="inkognito-umschalten"][aria-pressed="true"] {
+  background: var(--voll);
+  color: var(--voll-text);
+}
+
+.knopf-kreis[data-act="schnee-umschalten"][aria-pressed="false"] svg {
+  opacity: 0.4;
+}
+
+.knopf-kreis svg .voll {
+  fill: currentColor;
+}
+
+/* Die Knöpfe oben rechts auf der Startseite stehen als Gruppe beieinander */
+.kreis-gruppe {
+  display: flex;
+  gap: 3px;
+}
+
+.kreis-gruppe .knopf-kreis {
+  border-radius: 0.8rem;
+  width: 3.4rem;
+}
+
+.kreis-gruppe .knopf-kreis:first-child {
+  border-radius: 1.55rem 0.8rem 0.8rem 1.55rem;
+}
+
+.kreis-gruppe .knopf-kreis:last-child {
+  border-radius: 0.8rem 1.55rem 1.55rem 0.8rem;
+}
+
+.kreis-gruppe .knopf-kreis:only-child {
+  border-radius: 50%;
+}
+
+body[data-ansicht="start"] .titel,
+body[data-ansicht="bereich"] .titel:empty,
+body[data-ansicht="suche"] .kopf {
+  visibility: hidden;
+}
+
+body[data-ansicht="suche"] .kopf {
+  display: none;
+}
+
+/* ---------- Startseite ---------- */
+
+.leer.start {
+  min-height: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem 1.5rem 3rem;
+}
+
+.start-zeichen {
+  width: 3.2rem;
+  height: 3.2rem;
+  margin-bottom: 0.6rem;
+}
+
+.start-zeichen path {
+  fill: var(--akzent);
+}
+
+.start-zeichen circle {
+  fill: var(--blatt);
+}
+
+.leer.start h2.gruss {
+  font-family: var(--gruss);
+  font-weight: 400;
+  font-size: clamp(1.7rem, 7vw, 2.3rem);
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
+.start-geist svg {
+  width: 3.4rem;
+  height: 3.4rem;
+}
+
+.start-geist svg .voll {
+  fill: currentColor;
+}
+
+.inkognito-start p {
+  max-width: 24rem;
+  color: var(--text-leise);
+}
+
+body.inkognito .eingabe-in {
+  border-style: dashed;
+}
+
+.schnee {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* ---------- Eingabefeld ---------- */
+
+.eingabe-in {
+  border-radius: 1.8rem;
+  box-shadow: none;
+}
+
+.eingabe-in:focus-within {
+  border-color: var(--linie-stark);
+}
+
+.knopf-rund {
+  width: 2.6rem;
+  height: 2.6rem;
+  border: 0;
+  background: var(--kreis);
+}
+
+.knopf-mikro {
+  flex: none;
+  width: 2.6rem;
+  height: 2.6rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--kreis);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+}
+
+.knopf-mikro.an {
+  background: var(--fehler);
+  color: #fff;
+  animation: puls 1.4s ease-in-out infinite;
+}
+
+@keyframes puls {
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--fehler) 25%, transparent); }
+}
+
+.knopf-senden,
+.knopf-senden.stimme {
+  width: 2.6rem;
+  height: 2.6rem;
+  background: var(--voll);
+  color: var(--voll-text);
+}
+
+.knopf-senden.stimme svg {
+  stroke-width: 2.2;
+}
+
+/* ---------- Leiste unten ---------- */
+
+.tabs {
+  display: none;
+}
+
+@media (max-width: 899px) {
+  .tabs {
+    display: flex;
+    justify-content: space-around;
+    padding: 0.35rem 0.75rem calc(env(safe-area-inset-bottom) + 0.5rem);
+  }
+
+  body[data-ansicht="chat"] .tabs,
+  body[data-ansicht="suche"] .tabs {
+    display: none;
+  }
+
+  /* Auf Bereichsseiten geht das Blatt hinter Eingabefeld und Leiste weiter */
+  body[data-ansicht="bereich"] .eingabe,
+  body[data-ansicht="bereich"] .tabs {
+    background: var(--blatt);
+  }
+
+  /* Mit der Leiste darunter braucht das Eingabefeld keinen eigenen Rand unten */
+  body[data-ansicht="start"] .eingabe,
+  body[data-ansicht="bereich"] .eingabe {
+    padding-bottom: 0.4rem;
+  }
+}
+
+.tab {
+  width: 4.6rem;
+  height: 3.3rem;
+  border: 0;
+  border-radius: 1.65rem;
+  background: transparent;
+  color: var(--text-leise);
+  display: grid;
+  place-items: center;
+}
+
+.tab svg {
+  width: 1.6rem;
+  height: 1.6rem;
+}
+
+.tab[aria-current="page"] {
+  background: var(--kreis);
+  color: var(--text);
+}
+
+.tab[aria-current="page"] svg {
+  stroke-width: 2;
+}
+
+/* In der Seitenleiste mit Namen, wie in Claude am Computer */
+.leiste-tabs {
+  display: grid;
+  gap: 0.1rem;
+  margin: 0.5rem 0;
+}
+
+.leiste-tabs .tab {
+  width: 100%;
+  height: 2.6rem;
+  border-radius: 0.7rem;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0 0.6rem;
+  color: var(--text);
+  font-size: 0.95rem;
+}
+
+.leiste-tabs .tab svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.leiste-tabs .tab:hover {
+  background: var(--hover);
+}
+
+/* ---------- Bereichsseiten: große Überschrift über einem Blatt ---------- */
+
+.bereich {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.gross-titel {
+  font-size: 2.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0.2rem 0 1rem;
+  padding: 0 1.4rem;
+}
+
+.blatt {
+  flex: 1;
+  background: var(--blatt);
+  border-radius: 2rem 2rem 0 0;
+  padding: 1.4rem 1rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+@media (min-width: 900px) {
+  .bereich {
+    max-width: 980px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .blatt {
+    border-radius: 2rem;
+    margin: 0 1rem 1rem;
+  }
+}
+
+.bereich-leer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.6rem;
+  padding: 2rem 0.75rem;
+}
+
+.bereich-leer h3 {
+  margin: 0.8rem 0 0;
+  font-size: 1.3rem;
+}
+
+.bereich-leer p {
+  margin: 0 0 0.8rem;
+  color: var(--text-leise);
+  max-width: 26rem;
+}
+
+.bereich-symbol svg {
+  width: 3rem;
+  height: 3rem;
+  color: var(--text-leise);
+}
+
+.symbol-reihe {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: center;
+}
+
+.symbol-reihe span {
+  width: 4.1rem;
+  height: 4.1rem;
+  border-radius: 1.1rem;
+  background: var(--kreis);
+  display: grid;
+  place-items: center;
+  color: var(--text-leise);
+}
+
+.symbol-reihe span:first-child,
+.symbol-reihe span:last-child {
+  opacity: 0.45;
+}
+
+.symbol-reihe span.an {
+  background: #2f80e4;
+  color: #fff;
+}
+
+.symbol-reihe svg {
+  width: 2rem;
+  height: 2rem;
+}
+
+.knopf-weiss {
+  border: 0;
+  border-radius: 999px;
+  background: var(--voll);
+  color: var(--voll-text);
+  font-weight: 600;
+  font-size: 1.05rem;
+  padding: 0.95rem 2.1rem;
+}
+
+.knopf-weiss.klein {
+  align-self: flex-start;
+  font-size: 0.95rem;
+  padding: 0.6rem 1.2rem;
+}
+
+.blatt .projekt-karte {
+  background: var(--kreis);
+  border: 0;
+}
+
+/* ---------- Artefakte ---------- */
+
+.kacheln {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.8rem;
+}
+
+.kacheln > .bereich-leer,
+.kacheln > .liste-leer {
+  grid-column: 1 / -1;
+}
+
+.kachel {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 1.2rem;
+  background: var(--kreis);
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+  color: inherit;
+}
+
+.kachel-vorschau {
+  position: relative;
+  display: block;
+  height: 9.5rem;
+  overflow: hidden;
+  background: var(--feld);
+  margin: 0.45rem 0.45rem 0;
+  border-radius: 0.85rem;
+  pointer-events: none;
+}
+
+.kachel-rahmen {
+  border: 0;
+  width: 250%;
+  height: 250%;
+  transform: scale(0.4);
+  transform-origin: 0 0;
+  background: #fff;
+}
+
+.kachel-text-vorschau,
+.kachel-code {
+  margin: 0;
+  padding: 0.6rem 0.7rem;
+  font-size: 0.62rem;
+  line-height: 1.4;
+  color: var(--text-leise);
+  white-space: pre-wrap;
+}
+
+.kachel-text-vorschau h1,
+.kachel-text-vorschau h2,
+.kachel-text-vorschau h3 {
+  font-size: 0.8rem;
+  margin: 0 0 0.3rem;
+  color: var(--text);
+}
+
+.kachel-unten {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.6rem 0.8rem 0.75rem;
+  min-width: 0;
+}
+
+.kachel-unten strong {
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kachel-unten span {
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+/* ---------- Suche ---------- */
+
+.such-seite {
+  padding-top: env(safe-area-inset-top);
+}
+
+.such-kopf {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.85rem;
+}
+
+.such-kopf .suche {
+  flex: 1;
+  margin: 0;
+  height: 3.1rem;
+  border-radius: 1.55rem;
+  background: var(--kreis);
+}
+
+.blatt .suche {
+  margin: 0;
+  background: var(--kreis);
+}
+
+.such-liste {
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem 0.85rem 1.5rem;
+}
+
+.such-treffer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0.8rem 0.6rem;
+  border-radius: 0.8rem;
+}
+
+.such-treffer:hover {
+  background: var(--hover);
+}
+
+.such-treffer span {
+  font-size: 0.85rem;
+  color: var(--text-leise);
+}
+
+/* ---------- Sprachmodus ---------- */
+
+.sprachmodus {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: var(--grund);
+  color: var(--text);
+}
+
+.sprachmodus::backdrop {
+  background: var(--grund);
+}
+
+.sprach-in {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.2rem;
+  padding: calc(env(safe-area-inset-top) + 1rem) 1.5rem calc(env(safe-area-inset-bottom) + 2rem);
+  text-align: center;
+}
+
+.sprach-zu {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 0.8rem);
+  right: 0.9rem;
+}
+
+.sprach-kugel {
+  width: 11rem;
+  height: 11rem;
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #8fd3c3, var(--akzent) 55%, #1d4b42);
+  box-shadow: 0 0 60px color-mix(in srgb, var(--akzent) 45%, transparent);
+  transition: transform 0.3s, filter 0.3s;
+}
+
+.sprach-kugel[data-zustand="hoert"] {
+  animation: atmen 1.6s ease-in-out infinite;
+}
+
+.sprach-kugel[data-zustand="denkt"] {
+  animation: drehen 2.4s linear infinite;
+  filter: saturate(0.6);
+}
+
+.sprach-kugel[data-zustand="spricht"] {
+  animation: atmen 0.7s ease-in-out infinite;
+}
+
+.sprach-kugel[data-zustand="pause"] {
+  filter: grayscale(0.7) brightness(0.8);
+}
+
+@keyframes atmen {
+  50% { transform: scale(1.08); }
+}
+
+@keyframes drehen {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sprach-kugel {
+    animation: none !important;
+  }
+}
+
+.sprach-status {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin: 0.8rem 0 0;
+}
+
+.sprach-text {
+  min-height: 3em;
+  max-width: 30rem;
+  color: var(--text-leise);
+  margin: 0;
 }

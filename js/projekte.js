@@ -34,24 +34,44 @@ export function projektKontext(p) {
 
 const zeichen = (d) => (d.art === 'pdf' ? 'PDF' : d.art === 'bild' ? 'BILD' : 'TXT');
 
-export function uebersichtHtml(projekte, gespraeche) {
-  const karten = projekte.map((p) => {
+const SYMBOLE = [
+  '<path d="M5 6.5h14v13H5zM5 10h14M9 4v4M15 4v4"/>',
+  '<path d="M4.5 11 12 4.5l7.5 6.5V19.5h-15z"/>',
+  '<path d="M8 4h8M6 7h12"/><rect x="4" y="10" width="16" height="10" rx="2.5"/>',
+  '<path d="M5 17c3-8 5-9 6-6s-1 6 2 4 3-7 6-6"/>',
+  '<path d="M3 9.5 12 5l9 4.5-9 4.5zM7 11.5v4.5c3 2 7 2 10 0v-4.5"/>',
+];
+
+/* Zuletzt benutzt: das jüngste Gespräch darin, sonst wann es angelegt wurde */
+function zuletzt(p, gespraeche) {
+  return Math.max(p.erstellt || 0, ...gespraeche.filter((g) => g.projekt === p.id).map((g) => g.geaendert || 0));
+}
+
+export function uebersichtHtml(projekte, gespraeche, sortierung = 'zuletzt') {
+  const sortiert = [...projekte].sort(sortierung === 'name'
+    ? (a, b) => a.name.localeCompare(b.name, 'de')
+    : (a, b) => zuletzt(b, gespraeche) - zuletzt(a, gespraeche));
+  const karten = sortiert.map((p) => {
     const anzahl = gespraeche.filter((g) => g.projekt === p.id).length;
     return `<button type="button" class="projekt-karte" data-act="projekt-oeffnen" data-id="${p.id}">
       <strong>${maskiere(p.name)}</strong>
-      <span>${anzahl === 1 ? '1 Gespräch' : `${anzahl} Gespräche`} · ${p.dateien.length === 1 ? '1 Datei' : `${p.dateien.length} Dateien`}</span>
+      <span>${anzahl === 1 ? '1 Chat' : `${anzahl} Chats`} · ${p.dateien.length === 1 ? '1 Datei' : `${p.dateien.length} Dateien`}</span>
       ${p.anweisungen.trim() ? `<em>${maskiere(p.anweisungen.trim().slice(0, 120))}</em>` : ''}
     </button>`;
   }).join('');
-  return `<div class="projekte">
-    <div class="projekte-kopf"><h2>Projekte</h2></div>
-    <form class="projekt-neu" id="projekt-neu">
-      <input id="projekt-name" maxlength="80" placeholder="Name für ein neues Projekt" aria-label="Name des Projekts" autocomplete="off">
-      <button type="submit" class="knopf-haupt">Anlegen</button>
-    </form>
-    <p class="klein">Ein Projekt sammelt Gespräche zu einem Thema. Seine Anweisungen und Dateien
-      bekommt Claude in jedem Gespräch darin mit.</p>
-    <div class="projekt-liste">${karten || '<p class="liste-leer">Noch keine Projekte.</p>'}</div>
+  const leer = `<div class="bereich-leer">
+      <div class="symbol-reihe" aria-hidden="true">${SYMBOLE.map((d, i) => `<span${i === 2 ? ' class="an"' : ''}><svg viewBox="0 0 24 24">${d}</svg></span>`).join('')}</div>
+      <h3>Erstelle dein erstes Projekt</h3>
+      <p>In Projekten sammelst du Chats zu einem Thema, mit eigenen Anweisungen und Dateien –
+        ideal für größere, fortlaufende Vorhaben.</p>
+      <button type="button" class="knopf-weiss" data-act="projekt-erstellen">Projekt erstellen</button>
+    </div>`;
+  return `<div class="bereich">
+    <h2 class="gross-titel">Projekte</h2>
+    <div class="blatt">
+      ${karten ? `<button type="button" class="knopf-weiss klein" data-act="projekt-erstellen">＋ Projekt erstellen</button>
+      <div class="projekt-liste">${karten}</div>` : leer}
+    </div>
   </div>`;
 }
 

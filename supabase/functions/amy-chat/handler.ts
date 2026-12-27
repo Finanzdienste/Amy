@@ -274,6 +274,8 @@ export type Kontext = {
   code?: boolean;
   /** Ultracode: große Aufgaben auf mehrere Helfer verteilen (Vorgabe aus). */
   ultracode?: boolean;
+  /** Advisor: Opus 5.5 oder Sonnet 5.5 fragen bei Schwierigem Fable 5.2 (Vorgabe aus). */
+  advisor?: boolean;
   /** Gedächtnis an (Vorgabe) oder aus. */
   gedaechtnisAn?: boolean;
   /** Die Erinnerungen beim Anlegen des Gesprächs (festgehalten wie „Über mich“). */
@@ -288,10 +290,11 @@ export type Kontext = {
  * Opus 5, Sonnet 5 und Opus 4.8. Alles andere fällt auf die Vorgabe zurück.
  * Alle sind gegen die echte API geprüft.
  *
- * Den Advisor (Opus fragt bei Schwierigem Fable 5.2) gibt es nicht mehr,
- * wie bei Claude. Ältere Gespräche, in denen er schon geantwortet hat,
- * behalten das Werkzeug, sonst nähme die API ihren Verlauf nicht mehr an.
- * „claude-opus-5-5-allein“ stammt aus der Zeit mit Advisor und ist Opus 5.5.
+ * Den Advisor (das Modell fragt bei Schwierigem Fable 5.2) schaltet man im
+ * Modellmenü ein (kontext.advisor), nur für Opus 5.5 und Sonnet 5.5. Ältere
+ * Gespräche, in denen er schon geantwortet hat, behalten das Werkzeug, sonst
+ * nähme die API ihren Verlauf nicht mehr an.
+ * „claude-opus-5-5-allein“ stammt aus der Zeit mit festem Advisor und ist Opus 5.5.
  * Ultracode gibt es wie bei Claude nur mit den aktuellen Modellen.
  */
 export const MODELLE: Record<string, { modell: string; aelter?: boolean }> = {
@@ -305,13 +308,16 @@ export const MODELLE: Record<string, { modell: string; aelter?: boolean }> = {
   "claude-opus-4-8": { modell: "claude-opus-4-8", aelter: true },
 };
 export const AUFWAENDE = ["low", "medium", "high", "xhigh", "max"];
+/** Diese Modelle nehmen Fable 5.2 als Advisor. */
+export const MIT_ADVISOR = [MODELL, "claude-sonnet-5-5"];
 
 export function einstellungenAus(kontext: Kontext) {
   const wahl = MODELLE[kontext.modell ?? ""] ?? MODELLE[MODELL];
   const aufwand = AUFWAENDE.includes(kontext.aufwand ?? "") ? kontext.aufwand! : "medium";
   const hintergrund = HINTERGRUND_AUFWAENDE.includes(aufwand);
   return {
-    modell: wahl.modell, aufwand, berater: false, hintergrund,
+    modell: wahl.modell, aufwand, hintergrund,
+    berater: kontext.advisor === true && MIT_ADVISOR.includes(wahl.modell),
     websuche: kontext.websuche !== false,
     code: kontext.code !== false,
     gedaechtnis: kontext.gedaechtnisAn !== false,
@@ -960,7 +966,7 @@ export function erstelleHandler(env: Umgebung) {
     // Hochgeladene Dateien gehen nur mit Code ausführen
     if (mitDateien) wahl.code = true;
     // Hat der Advisor in diesem Gespräch schon geantwortet, bleibt er dabei
-    if (mitBerater && (wahl.modell === MODELL || wahl.modell === "claude-sonnet-5-5")) wahl.berater = true;
+    if (mitBerater && MIT_ADVISOR.includes(wahl.modell)) wahl.berater = true;
     // Die Umgebung vom letzten Mal: Dateien und Variablen sind dann noch da.
     let container = wahl.code && /^container_[A-Za-z0-9]+$/.test(String((eingabe as { container?: unknown }).container ?? ""))
       ? String((eingabe as { container?: unknown }).container)
