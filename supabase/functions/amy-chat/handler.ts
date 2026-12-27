@@ -18,6 +18,7 @@
 
 import Anthropic, { toFile } from "npm:@anthropic-ai/sdk@1.7.0";
 import { kostenUSD } from "./kosten.js";
+import { aufgabenAnfrage } from "./agenten.ts";
 
 export const MODELL = "claude-opus-5-5";
 export const BERATER = "claude-fable-5-2";
@@ -436,7 +437,7 @@ export function abrechnungsBeginn(jetzt: Date, tag = 1): Date {
 
 /* Der neue geheime Schlüssel (sb_secret_…) gehört nur in apikey; im Kopf
  * Authorization erwartet Supabase ein JWT. */
-function datenbankKoepfe(env: Umgebung): Record<string, string> {
+export function datenbankKoepfe(env: Umgebung): Record<string, string> {
   return { apikey: env.secretKey!, "Content-Type": "application/json" };
 }
 
@@ -454,7 +455,7 @@ async function stapelKostenMerken(env: Umgebung, nutzer: string, modell: string,
   return ((await antwort.json()) ?? []).length > 0;
 }
 
-async function kostenMerken(env: Umgebung, nutzer: string, modell: string, usd: number) {
+export async function kostenMerken(env: Umgebung, nutzer: string, modell: string, usd: number) {
   if (!env.secretKey || !(usd >= 0)) return;
   try {
     const antwort = await fetch(`${env.supabaseUrl}/rest/v1/fragmal_kosten`, {
@@ -862,7 +863,7 @@ export function erstelleHandler(env: Umgebung) {
 
     // Seit 17.12.2026: wann die App offen war und wann gefragt wurde (nur die Zeit).
     if (eingabe.art === "verbrauch") await nutzungMerken(env, nutzer.id, "offen");
-    else if (!eingabe.art && (eingabe as { fortsetzen?: unknown }).fortsetzen !== true) await nutzungMerken(env, nutzer.id, "frage");
+    else if ((!eingabe.art && (eingabe as { fortsetzen?: unknown }).fortsetzen !== true) || eingabe.art === "aufgabe-start") await nutzungMerken(env, nutzer.id, "frage");
 
     if (eingabe.art === "gedaechtnis" || eingabe.art === "gedaechtnis-vergessen") {
       try {
@@ -892,6 +893,14 @@ export function erstelleHandler(env: Umgebung) {
         fehler:
           "Der API-Schlüssel fehlt noch. Er gehört als Secret ANTHROPIC_API_KEY in die Supabase-Funktion.",
       }, cors);
+    }
+    // Agenten (Bereich Code) und geplante Aufgaben: agenten.ts
+    const aufgabe = await aufgabenAnfrage(String(eingabe.art ?? ""), eingabe, client, env, nutzer.id);
+    if (aufgabe) {
+      if (eingabe.art === "aufgabe-start" || aufgabe.status >= 400) {
+        await protokolliere(env, prot, String(eingabe.art), aufgabe.status >= 400 ? String((aufgabe.daten as { fehler?: unknown })?.fehler ?? "") : "");
+      }
+      return json(aufgabe.status, aufgabe.daten, cors);
     }
     if (eingabe.art === "hintergrund" || eingabe.art === "hintergrund-abbrechen") {
       const stapel = String((eingabe as { stapel?: unknown }).stapel ?? "");

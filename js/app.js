@@ -9,7 +9,7 @@
  */
 
 import { anmelden, abmelden, gueltigesToken, sitzung } from './auth.js';
-import { Abbruch, dateiHochladen, fassungSetzen, frage, gedaechtnis, hintergrundAbfragen, protokollSenden, textAus, verbrauchHolen } from './api.js';
+import { Abbruch, aufgabenAnfrage, dateiHochladen, fassungSetzen, frage, gedaechtnis, hintergrundAbfragen, protokollSenden, textAus, verbrauchHolen } from './api.js';
 import { markdownZuHtml, maskiere } from './markdown.js';
 import { alsDollar, kostenUSD } from './kosten.js';
 import { AnhangFehler, DATEN_ENDUNGEN, GRENZEN, anhaengeAus, anhangLesen, datenUrl, endungAus, inhaltMit, projektDateiLesen } from './anhaenge.js';
@@ -18,12 +18,13 @@ import { neueVariante, variantenAn, wechsleVariante } from './verlauf.js';
 import { artefakteIn, dateiVon, inhaltHtml, karteHtml, versionenVon, ARTEN } from './artefakt.js';
 import { schnee, schneeZeit, wenigerBewegung } from './schnee.js';
 import { hoere, kannHoeren, kannSprechen, schweige, sprich, sprechenFreischalten } from './sprache.js';
+import { aufgabeSeiteHtml, aufgabenListeHtml, codeSeiteHtml, planFormHtml, plaeneSeiteHtml } from './aufgaben.js';
 import * as speicher from './store.js';
 import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '21';
+export const FASSUNG = '22';
 fassungSetzen(FASSUNG);
 
 const BEGRUESST = 'fragmal.begruesst';
@@ -107,6 +108,19 @@ NEUIGKEITEN.push({
     <p>Und im Modellmenü gibt es den <strong>Advisor</strong>: Opus 5.5 oder Sonnet 5.5 fragen dann bei
       schwierigen Stellen Fable 5.2 um Rat.</p>`,
 });
+NEUIGKEITEN.push({
+  kennung: 'code-1',
+  titel: 'Neu: Claude erledigt Aufgaben für dich',
+  html: `
+    <p>Unten gibt es jetzt den Bereich <strong>„Code“</strong>, wie in der Claude-App. Dort gibst du Claude
+      eine Aufgabe, und Claude arbeitet <strong>selbstständig</strong> daran – mit eigenem Computer, Dateien
+      und Internet, so lange es braucht. Du kannst die App solange schließen.</p>
+    <p>Zum Beispiel: „Vergleiche die Zugverbindungen nach Wien und mach mir eine Tabelle“. Was Claude dabei
+      erstellt, kannst du am Ende herunterladen.</p>
+    <p>Über die <strong>drei Punkte</strong> oben rechts findest du <strong>Geplante Aufgaben</strong>: Claude
+      erledigt dann etwas zu festen Zeiten von selbst, etwa jeden Morgen.</p>
+    <p class="klein">Eine Aufgabe kostet etwas mehr als eine Frage im Chat und höchstens 5 $.</p>`,
+});
 const NEUIGKEIT = NEUIGKEITEN.at(-1);
 
 const app = document.getElementById('app');
@@ -135,6 +149,16 @@ const zustand = {
   name: '', // wie Claude dich nennt (Begrüßung)
   projektSortierung: 'zuletzt', // oder 'name'
   artefaktSuche: '',
+  // Bereich Code (aufgaben.js): Liste, Stand je Aufgabe, Ansicht der Liste,
+  // geplante Aufgaben; wartend = Aufgaben, die auf Netz warten
+  aufgaben: null,
+  aufgabenFehler: '',
+  aufgabeStand: new Map(),
+  codeFilter: 'alle',
+  codeGruppe: 'datum',
+  plaene: null,
+  plaeneFehler: '',
+  wartend: [],
 };
 
 const $ = (sel) => app.querySelector(sel);
@@ -334,7 +358,12 @@ async function zeigeApp() {
   zustand.projektSortierung = (await speicher.holeEinstellung(id, 'projektSortierung')) === 'name' ? 'name' : 'zuletzt';
   zustand.inkognito = false;
   zustand.projekte = (await speicher.holeEinstellung(id, 'projekte')) || [];
+  zustand.aufgaben = (await speicher.holeEinstellung(id, 'aufgaben')) || null;
+  zustand.wartend = (await speicher.holeEinstellung(id, 'aufgabenWartend')) || [];
+  zustand.aufgabeStand = new Map();
+  zustand.plaene = null;
   zustand.ansicht = null;
+  wartendeSenden();
   ladeGedaechtnis();
   zustand.gespraeche = gespraeche;
   zustand.ueberMich = ueberMich || '';
@@ -363,6 +392,10 @@ async function zeigeApp() {
     }
     diktat?.stopp();
     const text = feld.value;
+    if (aufgabeStoppbar() && !text.trim()) {
+      aufgabeStoppen(zustand.ansicht.aufgabe);
+      return;
+    }
     if (!text.trim() && !zustand.anhaenge.length) {
       // Leeres Feld: Der runde Knopf startet wie bei Claude den Sprachmodus
       if (kannHoeren && e.submitter?.id === 'senden') starteSprachmodus();
@@ -545,6 +578,7 @@ const ICONS = {
   chats: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 9.5h3a2.5 2.5 0 0 1 2.5 2.5v6.5l-2.5-1.8h-3.5A2.5 2.5 0 0 1 11.5 14.2"/><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h6A2.5 2.5 0 0 1 15 6.5v4a2.5 2.5 0 0 1-2.5 2.5H8l-4 3z"/></svg>',
   projekte: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8M6 7h12"/><rect x="4" y="10" width="16" height="10" rx="2.5"/></svg>',
   artefakte: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="11" height="13" rx="2.2"/><path d="M9 4.5h8.5A2.5 2.5 0 0 1 20 7v10"/></svg>',
+  code: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5"/></svg>',
   suche: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
   geist: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 20V11a6.5 6.5 0 0 1 13 0v9l-2.2-1.6-2.1 1.6-2.2-1.6-2.2 1.6-2.1-1.6z"/><circle cx="9.7" cy="11" r=".9" class="voll"/><circle cx="14.3" cy="11" r=".9" class="voll"/></svg>',
   schnee: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2M3.6 10.6l3.1.6-.9 3M20.4 13.4l-3.1-.6.9-3M5.8 10l.9 3-3.1.6M18.2 14l-.9-3 3.1-.6"/></svg>',
@@ -555,6 +589,7 @@ const ICONS = {
 const TABS = [
   { tab: 'chats', act: 'tab-chats', name: 'Chats' },
   { tab: 'projekte', act: 'projekte', name: 'Projekte' },
+  { tab: 'code', act: 'tab-code', name: 'Code' },
   { tab: 'artefakte', act: 'tab-artefakte', name: 'Artefakte' },
 ];
 
@@ -562,6 +597,7 @@ function tabJetzt() {
   const a = zustand.ansicht;
   if (a === 'projekte' || a?.projekt) return 'projekte';
   if (a === 'artefakte') return 'artefakte';
+  if (a === 'code' || a === 'plaene' || a?.aufgabe) return 'code';
   return 'chats';
 }
 
@@ -576,6 +612,7 @@ function tabsHtml({ mitNamen = false } = {}) {
 function artJetzt() {
   const a = zustand.ansicht;
   if (a === 'suche') return 'suche';
+  if (a?.aufgabe) return 'chat';
   if (a) return 'bereich';
   return zustand.aktuell?.nachrichten.length ? 'chat' : 'start';
 }
@@ -588,6 +625,7 @@ function kopfKnoepfe(art) {
       schneeZeit() ? knopf('schnee-umschalten', 'schnee', 'Schnee', zustand.schnee) : ''}${
       knopf('inkognito-umschalten', 'geist', 'Inkognito-Chat', zustand.inkognito)}</div>`;
   }
+  if (art === 'chat' && zustand.ansicht?.aufgabe) return knopf('tab-code', 'code', 'Alle Aufgaben');
   if (art === 'chat') return knopf('neu', 'stift', 'Neuer Chat');
   if (zustand.ansicht === 'projekte' && zustand.projekte.length > 1) {
     return knopf('projekte-sortieren', 'sortieren', zustand.projektSortierung === 'name' ? 'Sortiert nach Name' : 'Sortiert nach zuletzt bearbeitet');
@@ -608,7 +646,9 @@ function zeichneRahmen() {
   const rechts = $('#kopf-rechts');
   if (rechts) rechts.innerHTML = kopfKnoepfe(art);
   const eingabe = $('#eingabe');
-  if (eingabe) eingabe.hidden = zustand.ansicht === 'projekte' || zustand.ansicht === 'suche';
+  if (eingabe) eingabe.hidden = zustand.ansicht === 'projekte' || zustand.ansicht === 'suche' || zustand.ansicht === 'plaene';
+  // Bei Aufgaben gibt es (noch) keine Anhänge und keine Werkzeugwahl
+  document.body.classList.toggle('code-ansicht', istCode());
   schnee(art === 'start' && !inkognito && schneeZeit() && zustand.schnee);
 }
 
@@ -1040,7 +1080,21 @@ function zeichneSeite(verlauf) {
   const p = aktuellesProjekt();
   let seite;
   let titel = '';
-  if (a === 'artefakte') {
+  if (a === 'code') {
+    seite = codeSeiteHtml({ aufgaben: aufgabenMitWartenden(), laden: true, fehler: zustand.aufgabenFehler,
+      filter: zustand.codeFilter, gruppe: zustand.codeGruppe, modellName, gruppeVon: gruppeVonIso });
+    document.title = 'Code · Frag mal';
+    $('#frage').placeholder = 'Aufgabe für Claude';
+  } else if (a === 'plaene') {
+    seite = plaeneSeiteHtml(zustand.plaene, { modellName, fehler: zustand.plaeneFehler });
+    document.title = 'Geplante Aufgaben · Frag mal';
+  } else if (a?.aufgabe) {
+    const auf = aufgabeVon(a.aufgabe);
+    seite = aufgabeSeiteHtml(auf, zustand.aufgabeStand.get(a.aufgabe) ?? (auf?.status === 'offline' ? { ereignisse: [{ art: 'du', text: auf.text }] } : null));
+    titel = auf?.titel || 'Aufgabe';
+    document.title = `${titel} · Frag mal`;
+    $('#frage').placeholder = 'Antworten';
+  } else if (a === 'artefakte') {
     seite = artefakteSeiteHtml();
     document.title = 'Artefakte · Frag mal';
     $('#frage').placeholder = 'Neues Artefakt';
@@ -1057,8 +1111,12 @@ function zeichneSeite(verlauf) {
     $('#frage').placeholder = `Neuer Chat in „${p.name}“`;
   }
   $('#titel').textContent = titel;
+  const unten = a?.aufgabe && amEnde(verlauf);
+  const offen = new Set([...verlauf.querySelectorAll('details[open][data-id]')].map((d) => d.dataset.id));
   verlauf.innerHTML = seite;
-  verlauf.scrollTop = 0;
+  for (const d of verlauf.querySelectorAll('details[data-id]')) if (offen.has(d.dataset.id)) d.open = true;
+  verlauf.scrollTop = unten || (a?.aufgabe && !verlauf.dataset.aufgabe) ? verlauf.scrollHeight : 0;
+  verlauf.dataset.aufgabe = a?.aufgabe ?? '';
   zeichneSendeknopf();
   zeichneModellknopf();
   zeichneArtefakt();
@@ -1125,6 +1183,29 @@ function zeigeProjektFehler(text) {
 }
 
 app.addEventListener('submit', async (e) => {
+  if (e.target.id === 'plan-form') {
+    e.preventDefault();
+    const [stunde, minute] = ($('#plan-zeit').value || '07:00').split(':').map(Number);
+    const art = $('#plan-art').value;
+    const { modell, aufwand } = aktuelleWahl();
+    const knopf = e.target.querySelector('[type=submit]');
+    knopf.disabled = true;
+    try {
+      const d = await codeAnfrage({
+        art: 'plan-anlegen', name: $('#plan-name').value, text: $('#plan-text').value, modell, aufwand,
+        ueberMich: zustand.ueberMich, zeit: { art, stunde, minute, tag: Number($('#plan-tag').value) },
+      });
+      zustand.plaene = [...(zustand.plaene ?? []), d.plan];
+      $('#projekt-dialog')?.close();
+      zeichneCode();
+    } catch (fehler) {
+      const f = $('#plan-fehler');
+      f.textContent = fehler.message;
+      f.hidden = false;
+      knopf.disabled = false;
+    }
+    return;
+  }
   if (e.target.id !== 'projekt-neu') return;
   e.preventDefault();
   const name = $('#projekt-name')?.value.trim();
@@ -1383,9 +1464,9 @@ async function waehle(art, wert) {
 function zeichneSendeknopf() {
   const knopf = $('#senden');
   if (!knopf) return;
-  const laeuftHier = laufHier();
   const leer = !$('#frage')?.value.trim() && !zustand.anhaenge.length;
-  const stimme = !laeuftHier && leer && kannHoeren;
+  const laeuftHier = laufHier() || (leer && aufgabeStoppbar());
+  const stimme = !laeuftHier && leer && kannHoeren && !istCode();
   knopf.classList.toggle('stopp', Boolean(laeuftHier));
   knopf.classList.toggle('stimme', stimme);
   knopf.setAttribute('aria-label', laeuftHier ? 'Antwort anhalten' : stimme ? 'Sprachmodus' : 'Senden');
@@ -1394,6 +1475,267 @@ function zeichneSendeknopf() {
     : stimme
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10.5v3M8.5 8v8M12 5.5v13M15.5 8v8M19 10.5v3"/></svg>'
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+}
+
+/* ---------- Bereich Code: Aufgaben und geplante Aufgaben (aufgaben.js) ---------- */
+
+const AUFGABE_TAKT = Number(globalThis.AUFGABE_TAKT_MS) || 3000;
+
+function istCode() {
+  const a = zustand.ansicht;
+  return a === 'code' || Boolean(a?.aufgabe);
+}
+
+const modellName = (m) => MODELLE[m]?.kurz ?? m;
+const gruppeVonIso = (iso) => gruppeVon(Date.parse(iso) || Date.now());
+
+function aufgabenMitWartenden() {
+  if (!zustand.aufgaben && !zustand.wartend.length) return null;
+  return [...zustand.wartend, ...(zustand.aufgaben ?? [])];
+}
+
+function aufgabeVon(id) {
+  return aufgabenMitWartenden()?.find((a) => a.sitzung === id);
+}
+
+function aufgabeStoppbar() {
+  const id = zustand.ansicht?.aufgabe;
+  return Boolean(id) && zustand.aufgabeStand.get(id)?.status === 'laeuft';
+}
+
+async function codeAnfrage(daten) {
+  let token;
+  try {
+    token = await gueltigesToken();
+  } catch {
+    token = undefined;
+  }
+  if (token === null) throw new Error('Die Anmeldung ist abgelaufen. Bitte neu anmelden.');
+  if (!token) throw Object.assign(new Error('Dafür braucht es Netz.'), { ohneNetz: true });
+  return aufgabenAnfrage({ token, ...daten });
+}
+
+function zeichneCode() {
+  if (zustand.ansicht === 'code' || zustand.ansicht === 'plaene') zeichneGespraech();
+}
+
+async function ladeAufgaben() {
+  try {
+    const d = await codeAnfrage({ art: 'aufgabe-liste' });
+    zustand.aufgaben = d.aufgaben;
+    zustand.aufgabenFehler = '';
+    await speicher.setzeEinstellung(nutzerId(), 'aufgaben', d.aufgaben);
+  } catch (fehler) {
+    zustand.aufgabenFehler = fehler.ohneNetz ? 'Ohne Netz siehst du den letzten Stand.' : fehler.message;
+    zustand.aufgaben ??= [];
+  }
+  zeichneCode();
+  codeTaktStellen();
+}
+
+/* Solange eine Aufgabe läuft und man sie sieht, alle paar Sekunden nachfragen;
+ * in der Liste seltener. */
+let codeTakt = null;
+let codeTaktFuer = '';
+function codeTaktStellen() {
+  const a = zustand.ansicht;
+  let ziel = '';
+  let tu = null;
+  let ms = AUFGABE_TAKT;
+  const st = a?.aufgabe ? zustand.aufgabeStand.get(a.aufgabe) : null;
+  // Nach dem Ende noch zweimal: Dateien und Kosten kommen bei Anthropic etwas später an
+  if (!document.hidden && st && (st.status === 'laeuft' || (st.status === 'fertig' && st.nachlauf < 2))) {
+    ziel = `a:${a.aufgabe}`;
+    tu = () => aufgabeAbfragen(a.aufgabe);
+    if (st.status !== 'laeuft') ms = AUFGABE_TAKT * 2;
+  } else if (!document.hidden && a === 'code' && (zustand.aufgaben ?? []).some((x) => x.status === 'laeuft')) {
+    ziel = 'liste';
+    tu = ladeAufgaben;
+    ms = AUFGABE_TAKT * 4;
+  }
+  if (ziel && ziel === codeTaktFuer) return;
+  clearTimeout(codeTakt);
+  codeTaktFuer = ziel;
+  if (tu) {
+    codeTakt = setTimeout(() => {
+      codeTaktFuer = '';
+      tu();
+    }, ms);
+  }
+}
+
+const abfragen = new Set();
+async function aufgabeAbfragen(id) {
+  if (abfragen.has(id) || id.startsWith('lokal-')) return;
+  abfragen.add(id);
+  const alt = zustand.aufgabeStand.get(id);
+  let geaendert = true;
+  try {
+    const d = await codeAnfrage({ art: 'aufgabe-stand', sitzung: id, nach: alt?.ereignisse.at(-1)?.id ?? '' });
+    geaendert = !alt || d.ereignisse.length > 0 || d.status !== alt.status || (d.dateien?.length ?? 0) !== (alt.dateien?.length ?? 0);
+    zustand.aufgabeStand.set(id, {
+      ...d, ereignisse: [...(alt?.ereignisse ?? []), ...d.ereignisse], dateien: d.dateien ?? alt?.dateien,
+      nachlauf: d.status === 'laeuft' || alt?.status === 'laeuft' ? 0 : (alt?.nachlauf ?? 0) + 1,
+    });
+    const auf = zustand.aufgaben?.find((x) => x.sitzung === id);
+    if (auf) {
+      auf.status = d.status;
+      auf.kosten = d.kosten;
+    }
+  } catch (fehler) {
+    zustand.aufgabeStand.set(id, {
+      ereignisse: [], offen: [], ...alt,
+      status: fehler.ohneNetz ? 'ohne-netz' : alt?.status ?? 'fehler',
+      meldung: fehler.ohneNetz ? 'Ohne Netz siehst du den letzten Stand. Es geht weiter, sobald du wieder online bist.' : fehler.message,
+    });
+  } finally {
+    abfragen.delete(id);
+  }
+  if (zustand.ansicht?.aufgabe === id && geaendert) {
+    zeichneGespraech();
+    zeichneSendeknopf();
+  }
+  codeTaktStellen();
+}
+
+function codeOeffnen(ansicht) {
+  zustand.ansicht = ansicht;
+  zustand.aktuell = null;
+  zustand.inkognito = false;
+  zeigeArtefakt(null);
+  leiste(false);
+  zeichneListe();
+  zeichneGespraech();
+  if (ansicht?.aufgabe) aufgabeAbfragen(ansicht.aufgabe);
+  if (ansicht === 'code') {
+    ladeAufgaben();
+    wartendeSenden();
+  }
+  codeTaktStellen();
+}
+
+async function merkeWartende() {
+  await speicher.setzeEinstellung(nutzerId(), 'aufgabenWartend', zustand.wartend);
+}
+
+/* Ohne Netz gestartete Aufgaben gehen los, sobald wieder Netz da ist – jede
+ * genau einmal. */
+let sendetWartende = false;
+async function wartendeSenden() {
+  if (sendetWartende || !zustand.wartend.length) return;
+  sendetWartende = true;
+  try {
+    for (const w of [...zustand.wartend]) {
+      let d;
+      try {
+        d = await codeAnfrage(w.daten);
+      } catch (fehler) {
+        if (fehler.ohneNetz) break;
+        zustand.aufgabenFehler = `„${w.titel}“ ließ sich nicht starten: ${fehler.message}`;
+      }
+      zustand.wartend = zustand.wartend.filter((x) => x.sitzung !== w.sitzung);
+      await merkeWartende();
+      if (d) {
+        zustand.aufgaben = [{ sitzung: d.sitzung, titel: d.titel, modell: w.modell, erstellt: new Date().toISOString(),
+          status: 'laeuft', kosten: 0, archiviert: false, plan: null }, ...(zustand.aufgaben ?? []).filter((x) => x.sitzung !== d.sitzung)];
+      }
+      if (zustand.ansicht?.aufgabe === w.sitzung) {
+        codeOeffnen(d ? { aufgabe: d.sitzung } : 'code');
+      }
+    }
+  } finally {
+    sendetWartende = false;
+  }
+  zeichneCode();
+}
+
+async function aufgabeStarten(text) {
+  const { modell, aufwand } = aktuelleWahl();
+  const daten = { art: 'aufgabe-start', text, modell, aufwand, ueberMich: zustand.ueberMich, datum: heute() };
+  try {
+    const d = await codeAnfrage(daten);
+    zustand.aufgaben = [{ sitzung: d.sitzung, titel: d.titel, modell, erstellt: new Date().toISOString(),
+      status: 'laeuft', kosten: 0, archiviert: false, plan: null }, ...(zustand.aufgaben ?? [])];
+    codeOeffnen({ aufgabe: d.sitzung });
+  } catch (fehler) {
+    if (!fehler.ohneNetz) {
+      zustand.aufgabenFehler = fehler.message;
+      $('#frage').value = text;
+      zeichneCode();
+      return;
+    }
+    const w = { sitzung: `lokal-${neueId()}`, titel: titelAus(text), text, daten, modell,
+      erstellt: new Date().toISOString(), status: 'offline', kosten: 0, archiviert: false, plan: null };
+    zustand.wartend.unshift(w);
+    await merkeWartende();
+    codeOeffnen({ aufgabe: w.sitzung });
+  }
+}
+
+/* Ein Schritt an einer laufenden Aufgabe: Nachricht, Stopp, Erlauben. Danach
+ * sofort den neuen Stand holen. */
+async function aufgabeSchritt(id, daten, { text } = {}) {
+  const st = zustand.aufgabeStand.get(id);
+  try {
+    await codeAnfrage({ sitzung: id, ...daten });
+    if (st) {
+      st.meldung = '';
+      if (daten.art !== 'aufgabe-stopp') {
+        st.status = 'laeuft';
+        st.offen = [];
+      }
+    }
+  } catch (fehler) {
+    if (text) $('#frage').value = text;
+    if (st) st.meldung = fehler.message;
+  }
+  zeichneGespraech();
+  zeichneSendeknopf();
+  aufgabeAbfragen(id);
+}
+
+const anAufgabeSenden = (id, text) => aufgabeSchritt(id, { art: 'aufgabe-senden', text }, { text });
+const aufgabeStoppen = (id) => aufgabeSchritt(id, { art: 'aufgabe-stopp' });
+
+async function aufgabeDatei(id, datei) {
+  try {
+    const d = await codeAnfrage({ art: 'aufgabe-datei', sitzung: id, datei });
+    const bytes = Uint8Array.from(atob(d.daten), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: d.typ || 'application/octet-stream' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: d.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (fehler) {
+    const st = zustand.aufgabeStand.get(id);
+    if (st) st.meldung = fehler.message;
+    zeichneGespraech();
+  }
+}
+
+async function ladePlaene() {
+  try {
+    zustand.plaene = (await codeAnfrage({ art: 'plan-liste' })).plaene;
+    zustand.plaeneFehler = '';
+  } catch (fehler) {
+    zustand.plaeneFehler = fehler.message;
+    zustand.plaene ??= [];
+  }
+  zeichneCode();
+}
+
+async function planSchritt(daten) {
+  try {
+    const d = await codeAnfrage(daten);
+    zustand.plaeneFehler = '';
+    if (d.plan) zustand.plaene = (zustand.plaene ?? []).map((p) => (p.id === d.plan.id ? d.plan : p));
+    return d;
+  } catch (fehler) {
+    zustand.plaeneFehler = fehler.message;
+    zeichneCode();
+    return null;
+  }
 }
 
 /* ---------- Sprechen (sprache.js) ---------- */
@@ -1570,6 +1912,8 @@ async function merke(g) {
 }
 
 async function senden(text, anhaenge = []) {
+  if (zustand.ansicht === 'code') return aufgabeStarten(text);
+  if (zustand.ansicht?.aufgabe) return anAufgabeSenden(zustand.ansicht.aufgabe, text);
   let g = zustand.aktuell;
   // „Neues Artefakt“ unten auf der Seite Artefakte
   if (zustand.ansicht === 'artefakte') text = `Erstelle dafür ein Artefakt: ${text}`;
@@ -1799,6 +2143,14 @@ document.addEventListener('visibilitychange', () => {
     melde(lauf, document.hidden ? 'app-verlassen' : 'app-zurueck', `zeichen=${lauf.text.length}`);
   }
   if (!document.hidden) nachholen();
+  codeTaktStellen();
+  if (!document.hidden && zustand.ansicht?.aufgabe) aufgabeAbfragen(zustand.ansicht.aufgabe);
+});
+
+addEventListener('online', () => {
+  wartendeSenden();
+  if (zustand.ansicht?.aufgabe) aufgabeAbfragen(zustand.ansicht.aufgabe);
+  if (zustand.ansicht === 'code') ladeAufgaben();
 });
 
 /* Für das Protokoll der Funktion: was auf dem Gerät mit einer Antwort
@@ -2042,6 +2394,10 @@ function leiste(offen) {
 
 app.addEventListener('change', async (e) => {
   if (e.target.matches('#wahl-modell, #wahl-aufwand')) speichereWahl(e.target);
+  if (e.target.id === 'plan-art') {
+    $('#plan-tag-feld').hidden = e.target.value !== 'woechentlich';
+    $('#plan-zeit-feld').hidden = e.target.value === 'stuendlich';
+  }
   if (e.target.id === 'projekt-titel' || e.target.id === 'projekt-anweisungen') {
     const p = aktuellesProjekt();
     if (!p) return;
@@ -2133,6 +2489,7 @@ app.addEventListener('click', async (e) => {
   // Ein Klick irgendwo anders schließt die Menüs im Eingabefeld
   if (!e.target.closest('.modell-halter')) zeichneModellmenue(false);
   if (!e.target.closest('.plus-halter') || akt0(e) === 'anhang') zeichnePlusmenue(false);
+  if (!e.target.closest('.code-menue-halter')) $('#code-menue')?.setAttribute('hidden', '');
   if (!ziel) return;
   const akt = ziel.dataset.act;
 
@@ -2177,6 +2534,73 @@ app.addEventListener('click', async (e) => {
     zeichneListe();
     zeichneGespraech();
   }
+  // Bereich Code
+  if (akt === 'tab-code') codeOeffnen('code');
+  if (akt === 'aufgabe-oeffnen') codeOeffnen({ aufgabe: ziel.dataset.id });
+  if (akt === 'plaene-oeffnen') {
+    codeOeffnen('plaene');
+    await ladePlaene();
+  }
+  if (akt === 'code-menue-umschalten') {
+    const m = $('#code-menue');
+    if (m) m.hidden = !m.hidden;
+  }
+  if (akt === 'code-filter' || akt === 'code-gruppe') {
+    zustand[akt === 'code-filter' ? 'codeFilter' : 'codeGruppe'] = ziel.dataset.wert;
+    zeichneGespraech();
+  }
+  if ((akt === 'aufgabe-erlauben' || akt === 'aufgabe-ablehnen') && zustand.ansicht?.aufgabe) {
+    ziel.disabled = true;
+    await aufgabeSchritt(zustand.ansicht.aufgabe, { art: 'aufgabe-erlauben', ereignis: ziel.dataset.ereignis, erlauben: akt === 'aufgabe-erlauben' });
+  }
+  if (akt === 'aufgabe-datei' && zustand.ansicht?.aufgabe) await aufgabeDatei(zustand.ansicht.aufgabe, ziel.dataset.datei);
+  if (akt === 'aufgabe-archivieren' && zustand.ansicht?.aufgabe) {
+    const id = zustand.ansicht.aufgabe;
+    const archiviert = ziel.dataset.wert === 'ja';
+    try {
+      await codeAnfrage({ art: 'aufgabe-archivieren', sitzung: id, archiviert });
+      const a = zustand.aufgaben?.find((x) => x.sitzung === id);
+      if (a) a.archiviert = archiviert;
+      codeOeffnen('code');
+    } catch (fehler) {
+      const st = zustand.aufgabeStand.get(id);
+      if (st) st.meldung = fehler.message;
+      zeichneGespraech();
+    }
+  }
+  if (akt === 'aufgabe-nicht-senden') {
+    zustand.wartend = zustand.wartend.filter((w) => w.sitzung !== ziel.dataset.id);
+    await merkeWartende();
+    codeOeffnen('code');
+  }
+  if (akt === 'plan-neu') {
+    const dialog = $('#projekt-dialog');
+    dialog.innerHTML = planFormHtml();
+    dialog.showModal();
+    $('#plan-name').focus();
+  }
+  if (akt === 'plan-jetzt') {
+    ziel.disabled = true;
+    const p = zustand.plaene?.find((x) => x.id === ziel.dataset.id);
+    const d = await planSchritt({ art: 'plan-jetzt', id: ziel.dataset.id });
+    if (d?.sitzung) {
+      zustand.aufgaben = [{ sitzung: d.sitzung, titel: p?.name ?? '', modell: p?.modell ?? null, erstellt: new Date().toISOString(),
+        status: 'laeuft', kosten: 0, archiviert: false, plan: ziel.dataset.id }, ...(zustand.aufgaben ?? [])];
+      codeOeffnen({ aufgabe: d.sitzung });
+    }
+  }
+  if (akt === 'plan-pausieren') {
+    ziel.disabled = true;
+    await planSchritt({ art: 'plan-pausieren', id: ziel.dataset.id, pause: ziel.dataset.wert === 'ja' });
+    zeichneCode();
+  }
+  if (akt === 'plan-loeschen' && confirm('Diese geplante Aufgabe löschen? Was sie schon erledigt hat, bleibt unter „Code“.')) {
+    if (await planSchritt({ art: 'plan-loeschen', id: ziel.dataset.id })) {
+      zustand.plaene = (zustand.plaene ?? []).filter((p) => p.id !== ziel.dataset.id);
+    }
+    zeichneCode();
+  }
+
   if (akt === 'tab-chats') {
     zustand.ansicht = null;
     zustand.aktuell = null;
