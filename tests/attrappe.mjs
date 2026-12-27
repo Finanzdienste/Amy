@@ -126,7 +126,51 @@ export async function starteAttrappe() {
   // Stapel-Aufträge (Message Batches): id → { params, abfragen, abgebrochen }.
   // Ein Auftrag gilt nach `stapelRunden` Abfragen als fertig.
   const stapel = new Map();
-  const steuerung = { stapelRunden: 1 };
+  const steuerung = { stapelRunden: 1, agentRunden: 1 };
+  const tabellen = { aufgaben: [], plaene: [], einstellung: [] };
+  // Managed Agents: Umgebungen, Agenten, Sitzungen mit ihren Ereignissen,
+  // geplante Aufgaben (deployments) und ihre Läufe
+  const agenten = { umgebungen: [], agenten: [], sitzungen: new Map(), plaene: new Map(), laeufe: [], gesendet: [] };
+  let agentNr = 0;
+  const evt = (s, e) => { s.ereignisse.push({ id: `sevt_${s.id.slice(5)}x${s.ereignisse.length + 1}`, processed_at: new Date().toISOString(), ...e }); };
+  /* Was Claude in der Attrappe tut: „erlaubnis“ fragt vor einem Befehl, sonst
+   * schreibt es eine Datei und meldet sich. Mit agentRunden > 1 läuft die
+   * Sitzung so viele Abfragen lang. */
+  const agentArbeitet = (s, text) => {
+    evt(s, { type: 'session.status_running' });
+    if (/erlaubnis/i.test(text) && !s.gefragt) {
+      s.gefragt = true;
+      evt(s, { type: 'agent.tool_use', name: 'bash', input: { command: 'rm -rf alt/' }, evaluated_permission: 'ask' });
+      s.halt = { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: [s.ereignisse.at(-1).id] } };
+    } else {
+      evt(s, { type: 'agent.tool_use', name: 'write', input: { file_path: '/mnt/session/outputs/ergebnis.md' }, evaluated_permission: 'allow' });
+      evt(s, { type: 'agent.tool_result', tool_use_id: s.ereignisse.at(-1).id, content: [{ type: 'text', text: 'geschrieben' }] });
+      s.datei = true;
+      s.text = `Erledigt: ${text}`;
+      s.halt = { type: 'session.status_idle', stop_reason: { type: 'end_turn' } };
+    }
+    s.status = 'running';
+    s.runden = steuerung.agentRunden;
+  };
+  const agentStand = (s) => {
+    if (s.status === 'running' && --s.runden <= 0) {
+      if (s.text) { evt(s, { type: 'agent.message', content: [{ type: 'text', text: s.text }] }); s.text = null; }
+      evt(s, s.halt);
+      s.status = 'idle';
+      s.kosten += 7;
+    }
+  };
+  const neueSitzung = (body) => {
+    const id = `sesn_test${++agentNr}`;
+    const s = { id, status: 'idle', ereignisse: [], body, kosten: 0, runden: 0 };
+    agenten.sitzungen.set(id, s);
+    for (const e of body.initial_events || []) {
+      evt(s, e);
+      if (e.type === 'user.message') agentArbeitet(s, e.content.map((b) => b.text).join(''));
+    }
+    return s;
+  };
+  const sitzungJson = (s) => ({ id: s.id, type: 'session', status: s.status, usage: { list_cost: { amount: String(s.kosten), currency: 'USD' } } });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -228,6 +272,47 @@ export async function starteAttrappe() {
           return;
         }
       }
+      // Einfache Tabellen für die Agenten: Filter eq., Einfügen (auch mehrere,
+      // on_conflict ignorieren/zusammenführen), Ändern, Löschen
+      const tabelle = { '/rest/v1/fragmal_aufgaben': ['aufgaben', 'sitzung'], '/rest/v1/fragmal_plaene': ['plaene', 'id'], '/rest/v1/fragmal_einstellung': ['einstellung', 'schluessel'] }[url.pathname];
+      if (tabelle) {
+        const [name, schluessel] = tabelle;
+        const zeilen = tabellen[name];
+        const filter = [...url.searchParams].filter(([k, v]) => !['select', 'order', 'limit', 'on_conflict'].includes(k) && v.startsWith('eq.'));
+        const passt = (z) => filter.every(([k, v]) => String(z[k]) === v.slice(3));
+        if (req.method === 'GET') {
+          let liste = zeilen.filter(passt);
+          if ((url.searchParams.get('order') || '').startsWith('erstellt.desc')) liste = [...liste].reverse();
+          json(200, liste);
+          return;
+        }
+        if (req.method === 'POST') {
+          const prefer = req.headers.prefer || '';
+          for (const d of [].concat(daten)) {
+            const da = zeilen.find((z) => z[schluessel] === d[schluessel]);
+            if (da) {
+              if (prefer.includes('merge-duplicates')) Object.assign(da, d);
+              else if (!prefer.includes('ignore-duplicates')) { json(409, { message: 'doppelt' }); return; }
+              continue;
+            }
+            zeilen.push({ erstellt: new Date().toISOString(), status: 'laeuft', kosten_usd: 0, archiviert: false, plan: null, titel: '', ...d });
+          }
+          res.writeHead(201);
+          res.end();
+          return;
+        }
+        if (req.method === 'PATCH') {
+          const treffer = zeilen.filter(passt);
+          for (const z of treffer) Object.assign(z, daten);
+          json(200, treffer);
+          return;
+        }
+        if (req.method === 'DELETE') {
+          for (const z of zeilen.filter(passt)) zeilen.splice(zeilen.indexOf(z), 1);
+          json(200, []);
+          return;
+        }
+      }
       if (url.pathname === '/rest/v1/fragmal_protokoll' && req.method === 'POST') {
         protokoll.push(daten);
         res.writeHead(201);
@@ -266,6 +351,109 @@ export async function starteAttrappe() {
           summen[app] = (summen[app] ?? 0) + Number(k.usd);
         }
         json(200, Object.entries(summen).map(([app, usd]) => ({ app, usd })));
+        return;
+      }
+    }
+
+    // Managed Agents (Beta)
+    if (/^\/v1\/(environments|agents|sessions|deployments|deployment_runs)/.test(url.pathname) ||
+        (url.pathname === '/v1/files' && req.method === 'GET') || /^\/v1\/files\/file_ausgabe/.test(url.pathname)) {
+      const body = roh ? JSON.parse(roh) : {};
+      const p = url.pathname;
+      if (p === '/v1/environments' && req.method === 'POST') {
+        const u = { id: `env_test${agenten.umgebungen.length + 1}`, ...body };
+        agenten.umgebungen.push(u);
+        json(200, u);
+        return;
+      }
+      if (p === '/v1/agents' && req.method === 'POST') {
+        const a = { id: `agent_test${agenten.agenten.length + 1}`, version: 1, ...body };
+        agenten.agenten.push(a);
+        json(200, a);
+        return;
+      }
+      const agentPfad = p.match(/^\/v1\/agents\/(agent_\w+)(\/archive)?$/);
+      if (agentPfad) {
+        const a = agenten.agenten.find((x) => x.id === agentPfad[1]);
+        if (!a) { json(404, { type: 'error', error: { type: 'not_found_error', message: 'nicht da' } }); return; }
+        if (agentPfad[2]) a.archiviert = true;
+        else if (req.method === 'POST') Object.assign(a, body, { version: a.version + 1 });
+        json(200, a);
+        return;
+      }
+      if (p === '/v1/sessions' && req.method === 'POST') {
+        const s = neueSitzung(body);
+        json(200, sitzungJson(s));
+        return;
+      }
+      const sp = p.match(/^\/v1\/sessions\/(sesn_\w+)(\/events)?$/);
+      if (sp) {
+        const s = agenten.sitzungen.get(sp[1]);
+        if (!s) { json(404, { type: 'error', error: { type: 'not_found_error', message: 'nicht da' } }); return; }
+        if (!sp[2]) { agentStand(s); json(200, sitzungJson(s)); return; }
+        if (req.method === 'GET') { json(200, { data: s.ereignisse, has_more: false, first_id: null, last_id: null }); return; }
+        for (const e of body.events) {
+          agenten.gesendet.push({ sitzung: s.id, ...e });
+          evt(s, e);
+          if (e.type === 'user.message') agentArbeitet(s, e.content.map((b) => b.text).join(''));
+          if (e.type === 'user.interrupt') { s.text = null; evt(s, { type: 'session.status_idle', stop_reason: { type: 'end_turn' } }); s.status = 'idle'; }
+          if (e.type === 'user.tool_confirmation') {
+            if (e.result === 'allow') {
+              evt(s, { type: 'agent.tool_result', tool_use_id: e.tool_use_id, content: [{ type: 'text', text: 'gelöscht' }] });
+              s.text = 'Alte Dateien gelöscht.';
+            } else {
+              s.text = 'Gut, dann lasse ich das.';
+            }
+            s.halt = { type: 'session.status_idle', stop_reason: { type: 'end_turn' } };
+            s.status = 'running';
+            s.runden = steuerung.agentRunden;
+            evt(s, { type: 'session.status_running' });
+          }
+        }
+        json(200, { data: [] });
+        return;
+      }
+      if (p === '/v1/files' && req.method === 'GET') {
+        const s = agenten.sitzungen.get(url.searchParams.get('scope_id'));
+        json(200, { data: s?.datei ? [{ id: `file_ausgabe${s.id.slice(9)}`, filename: 'ergebnis.md', size_bytes: 12, mime_type: 'text/markdown', downloadable: true }] : [], has_more: false });
+        return;
+      }
+      if (/^\/v1\/files\/file_ausgabe\d+\/content$/.test(p)) {
+        res.writeHead(200, { 'Content-Type': 'text/markdown' });
+        res.end('# Ergebnis\n');
+        return;
+      }
+      if (p === '/v1/deployments' && req.method === 'POST') {
+        const id = `depl_test${agenten.plaene.size + 1}`;
+        // Wie die echte API: nur ein Agent als ID oder fest mit Version
+        if (typeof body.agent === 'object' && body.agent?.type !== 'agent') {
+          json(400, { type: 'error', error: { type: 'invalid_request_error', message: `agent.type: "${body.agent?.type}" is not a valid value` } });
+          return;
+        }
+        const d = { id, status: 'active', paused_reason: null, ...body, schedule: { ...body.schedule, last_run_at: null, upcoming_runs_at: ['2026-12-28T06:00:00Z'] } };
+        agenten.plaene.set(id, d);
+        json(200, d);
+        return;
+      }
+      const dp = p.match(/^\/v1\/deployments\/(depl_\w+)(\/(pause|unpause|run|archive))?$/);
+      if (dp) {
+        const d = agenten.plaene.get(dp[1]);
+        if (!d) { json(404, { type: 'error', error: { type: 'not_found_error', message: 'nicht da' } }); return; }
+        if (dp[3] === 'pause') d.paused_reason = { type: 'manual' };
+        if (dp[3] === 'unpause') d.paused_reason = null;
+        if (dp[3] === 'archive') d.status = 'archived';
+        if (dp[3] === 'run') {
+          const s = neueSitzung(d);
+          const lauf = { id: `drun_test${agenten.laeufe.length + 1}`, deployment_id: d.id, session_id: s.id, created_at: new Date().toISOString() };
+          agenten.laeufe.push(lauf);
+          json(200, lauf);
+          return;
+        }
+        json(200, d);
+        return;
+      }
+      if (p === '/v1/deployment_runs' && req.method === 'GET') {
+        json(200, { data: agenten.laeufe.filter((l) => l.deployment_id === url.searchParams.get('deployment_id')), has_more: false });
         return;
       }
     }
@@ -524,6 +712,8 @@ export async function starteAttrappe() {
     protokoll,
     gedaechtnis,
     modellAbfragen,
+    tabellen,
+    agenten,
     netz,
     netzAbrufe,
     schliessen: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }),

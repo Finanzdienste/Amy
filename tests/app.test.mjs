@@ -940,8 +940,8 @@ test('Wie die Claude-App (27.12.2026): Leiste unten, Startseite, Inkognito, Arte
   const { seite, kontext, fehler } = await neueSeite({ viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true });
   await melde(seite, 'amy@test.de', 'geheim-amy');
   if (await seite.locator('#neuigkeit[open]').count()) await seite.click('#neuigkeit button[value=ok]');
-  // Unten Chats, Projekte, Artefakte; Chats ist gewählt
-  assert.deepEqual(await seite.$$eval('#tabs .tab', (t) => t.map((x) => x.getAttribute('aria-label'))), ['Chats', 'Projekte', 'Artefakte']);
+  // Unten Chats, Projekte, Code, Artefakte; Chats ist gewählt
+  assert.deepEqual(await seite.$$eval('#tabs .tab', (t) => t.map((x) => x.getAttribute('aria-label'))), ['Chats', 'Projekte', 'Code', 'Artefakte']);
   assert.equal(await seite.getAttribute('#tabs [data-tab=chats]', 'aria-current'), 'page');
   assert.ok(await seite.isVisible('#tabs'));
   // Leeres Feld: rechts der Sprachmodus (wenn der Browser zuhören kann), mit Text ↑
@@ -1245,6 +1245,130 @@ test('Erst live, dann im Hintergrund: übersteht Neustart, Werkzeuge, Stopp und 
   assert.equal(laufender.abgebrochen, true);
 
   attrappe.steuerung.stapelRunden = 1;
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Bereich Code (27.12.2026): Aufgabe starten, Verlauf, Erlauben, Datei, Archiv, geplante Aufgaben, ohne Netz', async () => {
+  const { seite, kontext, fehler } = await neueSeite({ viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true });
+  await kontext.addInitScript(() => { globalThis.AUFGABE_TAKT_MS = 150; });
+  await melde(seite, 'amy@test.de', 'geheim-amy');
+  if (await seite.locator('#neuigkeit[open]').count()) await seite.click('#neuigkeit button[value=ok]');
+  await seite.click('#tabs [data-act=tab-code]');
+  assert.equal(await seite.getAttribute('#tabs [data-tab=code]', 'aria-current'), 'page');
+  await seite.waitForSelector('.code-seite .bereich-leer:has-text("Lass Claude etwas erledigen")');
+  assert.equal(await seite.getAttribute('#frage', 'placeholder'), 'Aufgabe für Claude');
+  assert.equal(await seite.isVisible('#knopf-plus'), false, 'bei Aufgaben keine Anhänge');
+
+  // Aufgabe starten: geht mit Modell und Aufwand aus dem Menü an die Funktion
+  await seite.fill('#frage', 'Schreib mir eine Packliste');
+  await seite.click('#senden');
+  await seite.waitForSelector('.von-claude:has-text("Erledigt: Schreib mir eine Packliste")');
+  const sitzung = [...attrappe.agenten.sitzungen.values()].at(-1);
+  assert.deepEqual(sitzung.body.agent.model, { id: 'claude-opus-5-5', effort: 'medium' });
+  assert.match(await seite.textContent('#titel'), /Schreib mir eine Packliste/);
+  assert.equal(await seite.locator('.von-dir .blase:has-text("Schreib mir eine Packliste")').count(), 1);
+  // Werkzeug als aufklappbarer Schritt, Datei zum Herunterladen
+  await seite.click('.werkzeug-schritt summary');
+  assert.match(await seite.textContent('.werkzeug-schritt pre'), /geschrieben/);
+  const [download] = await Promise.all([seite.waitForEvent('download'), seite.click('[data-act=aufgabe-datei]')]);
+  assert.equal(download.suggestedFilename(), 'ergebnis.md');
+
+  // Nachfrage in derselben Aufgabe
+  await seite.fill('#frage', 'Noch Sonnencreme dazu');
+  await seite.click('#senden');
+  await seite.waitForSelector('.von-claude:has-text("Erledigt: Noch Sonnencreme dazu")');
+
+  // Erlaubnis: Karte, Erlauben, weiter
+  await seite.click('.kopf [data-act=tab-code]');
+  await seite.waitForSelector('.aufgabe-zeile:has-text("Schreib mir eine Packliste")');
+  await seite.fill('#frage', 'Räum den Ordner auf, mit erlaubnis');
+  await seite.click('#senden');
+  await seite.waitForSelector('.code-karte.erlaubnis:has-text("rm -rf alt/")');
+  await seite.waitForSelector('.status-punkt', { state: 'detached' }).catch(() => {});
+  await seite.click('[data-act=aufgabe-erlauben]');
+  await seite.waitForSelector('.von-claude:has-text("Alte Dateien gelöscht.")');
+  assert.equal(await seite.locator('.code-karte.erlaubnis').count(), 0);
+
+  // Stopp, solange Claude arbeitet
+  attrappe.steuerung.agentRunden = 1000;
+  await seite.click('.kopf [data-act=tab-code]');
+  await seite.fill('#frage', 'Das dauert lange');
+  await seite.click('#senden');
+  await seite.waitForSelector('.laufend:has-text("arbeitet")');
+  assert.equal(await seite.getAttribute('#senden', 'aria-label'), 'Antwort anhalten');
+  await seite.click('#senden');
+  await seite.waitForSelector('.laufend', { state: 'detached' });
+  assert.equal(attrappe.agenten.gesendet.at(-1).type, 'user.interrupt');
+  attrappe.steuerung.agentRunden = 1;
+
+  // Liste: Status, Gruppieren nach Status, Archivieren
+  await seite.click('.kopf [data-act=tab-code]');
+  await seite.waitForSelector('.aufgabe-zeile:has-text("Das dauert lange")');
+  assert.equal(await seite.locator('.aufgabe-zeile').count(), 3);
+  await seite.click('[data-act=code-menue-umschalten]');
+  await seite.click('[data-act=code-gruppe][data-wert=status]');
+  await seite.waitForSelector('.gruppe-titel:has-text("Fertig")');
+  await seite.click('.aufgabe-zeile:has-text("Schreib mir eine Packliste")');
+  await seite.click('[data-act=aufgabe-archivieren]');
+  await seite.waitForSelector('.code-seite');
+  await seite.waitForFunction(() => document.querySelectorAll('.aufgabe-zeile').length === 2);
+  await seite.click('[data-act=code-menue-umschalten]');
+  await seite.click('[data-act=code-filter][data-wert=archiviert]');
+  await seite.waitForSelector('.aufgabe-zeile:has-text("Schreib mir eine Packliste")');
+  await seite.click('[data-act=code-menue-umschalten]');
+  await seite.click('[data-act=code-filter][data-wert=alle]');
+
+  // Geplante Aufgaben
+  await seite.click('[data-act=code-menue-umschalten]');
+  await seite.click('[data-act=plaene-oeffnen]');
+  await seite.waitForSelector('.plaene-seite .bereich-leer:has-text("Noch keine geplanten Aufgaben")');
+  assert.equal(await seite.isVisible('#eingabe'), false);
+  await seite.click('[data-act=plan-neu]');
+  await seite.fill('#plan-name', 'Wetter am Morgen');
+  await seite.fill('#plan-text', 'Brauche ich einen Schirm?');
+  assert.equal(await seite.isVisible('#plan-tag'), false);
+  await seite.selectOption('#plan-art', 'woechentlich');
+  assert.equal(await seite.isVisible('#plan-tag'), true);
+  await seite.selectOption('#plan-tag', '3');
+  await seite.fill('#plan-zeit', '06:45');
+  await seite.click('#plan-form [type=submit]');
+  await seite.waitForSelector('.plan-zeile:has-text("Jeden Mittwoch um 6:45")');
+  const plan = [...attrappe.agenten.plaene.values()].at(-1);
+  assert.equal(plan.schedule.expression, '45 6 * * 3');
+  assert.equal(plan.schedule.timezone, 'Europe/Berlin');
+  await seite.click('[data-act=plan-pausieren]');
+  await seite.waitForSelector('.plan-zeile:has-text("Pausiert")');
+  await seite.click('[data-act=plan-pausieren]');
+  await seite.waitForSelector('.plan-zeile:has-text("Nächster Lauf")');
+  await seite.click('[data-act=plan-jetzt]');
+  await seite.waitForSelector('.von-claude:has-text("Erledigt: Brauche ich einen Schirm?")');
+  await seite.click('.kopf [data-act=tab-code]');
+  await seite.waitForSelector('.aufgabe-zeile:has-text("Wetter am Morgen") .plan-zeichen');
+  await seite.click('[data-act=code-menue-umschalten]');
+  await seite.click('[data-act=plaene-oeffnen]');
+  await seite.click('[data-act=plan-loeschen]');
+  await seite.waitForSelector('.plaene-seite .bereich-leer');
+  assert.equal(plan.status, 'archived');
+
+  // Ohne Netz: Aufgabe wartet sichtbar und startet von selbst, sobald Netz da ist
+  await seite.click('#tabs [data-act=tab-code]');
+  await seite.waitForSelector('.code-seite');
+  const vorher = attrappe.agenten.sitzungen.size;
+  await seite.route(funktion.url, (r) => r.abort());
+  await kontext.setOffline(true);
+  await seite.fill('#frage', 'Im Funkloch gestellt');
+  await seite.click('#senden');
+  await seite.waitForSelector('.code-karte:has-text("Wartet auf Netz")');
+  await seite.click('.kopf [data-act=tab-code]');
+  await seite.waitForSelector('.aufgabe-zeile:has-text("Im Funkloch gestellt"):has-text("wartet auf Netz")');
+  assert.equal(attrappe.agenten.sitzungen.size, vorher);
+  await seite.unroute(funktion.url);
+  await kontext.setOffline(false);
+  await seite.waitForFunction(() => !document.querySelector('.aufgabe-zeile .status-punkt.wartet'));
+  assert.equal(attrappe.agenten.sitzungen.size, vorher + 1);
+  assert.match([...attrappe.agenten.sitzungen.values()].at(-1).body.initial_events[0].content[0].text, /Im Funkloch gestellt/);
+
   assert.deepEqual(fehler, []);
   await kontext.close();
 });

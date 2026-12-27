@@ -202,6 +202,28 @@ export async function gedaechtnis({ token, art = 'gedaechtnis', id } = {}) {
   return daten.erinnerungen || [];
 }
 
+/* Agenten (Bereich Code) und geplante Aufgaben: { art: 'aufgabe-…' | 'plan-…', … }.
+ * Ohne Netz kommt ein Fehler mit ohneNetz = true. */
+export async function aufgabenAnfrage({ token, ...daten }) {
+  let antwort;
+  try {
+    antwort = await fetch(KONFIG.funktionUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: KONFIG.publishableKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fassung, ...daten }),
+    });
+  } catch {
+    throw Object.assign(new Error('Dafür braucht es Netz.'), { ohneNetz: true });
+  }
+  const d = await antwort.json().catch(() => ({}));
+  if (!antwort.ok) throw Object.assign(new Error(d.fehler || `Fehler ${antwort.status}`), { status: antwort.status });
+  return d;
+}
+
 /* Lädt eine Datei zum Auswerten bei Anthropic hoch (über die Funktion) und
  * gibt ihre file_id zurück. */
 export async function dateiHochladen({ token, name, medienTyp, daten }) {

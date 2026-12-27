@@ -103,6 +103,42 @@ Console, nicht über ein Claude-Abo.
   Karte im Gespräch und öffnen sich in einer eigenen Ansicht (am Rechner
   rechts, am Handy groß) mit Versionen, Kopieren und Herunterladen
   (`js/artefakt.js`). Webseiten laufen in einem abgeschotteten Rahmen.
+- **Code: Aufgaben für Claude** (27.12.2026, Tobi: „Bei Claude gibt's doch
+  ultrcd, advisor und Agenten. Können wir das nicht genauso bei Amy
+  einbauen?“ – „Einfach alles möglichst exakt so wie in der richtigen
+  Claude app“). Der Bereich „Code“ unten zwischen Projekte und Artefakte:
+  Man gibt Claude eine Aufgabe, und Claude arbeitet selbstständig daran, mit
+  eigenem Computer (Befehle, Dateien, Pakete) und Internet, so lange es
+  braucht. Das sind Sitzungen von Anthropic **Managed Agents** (Beta,
+  `supabase/functions/amy-chat/agenten.ts`, Oberfläche in `js/aufgaben.js`).
+  - Die Liste zeigt jede Aufgabe mit Statuspunkt (blau läuft, gelb wartet
+    auf dich, grün fertig, rot Fehler oder Kostengrenze), über ⋮ „Alle“ oder
+    „Archiviert“ und „Gruppieren nach“ Datum, Status oder keine.
+  - Eine Aufgabe sieht aus wie ein Chat: deine Nachrichten, Claudes Text,
+    jeder Werkzeugschritt zum Aufklappen (Befehl und Ausgabe). Nachfragen
+    gehen in dieselbe Aufgabe; der runde Knopf hält Claude an, solange es
+    arbeitet. Die App fragt alle 3 Sekunden nach, solange sie offen ist –
+    keine Anfrage dauert lange, die 150 Sekunden von Supabase spielen keine
+    Rolle. Die App darf zu sein; die Aufgabe läuft bei Anthropic weiter.
+  - Fragt Claude um Erlaubnis (bei uns ist alles erlaubt, Anthropic kann
+    trotzdem fragen), erscheint eine Karte mit „Erlauben“ und „Ablehnen“.
+  - Dateien, die Claude unter `/mnt/session/outputs/` ablegt, stehen am Ende
+    zum Herunterladen da (bis 20 MB).
+  - Modell und Aufwand kommen aus dem Modellmenü; „Über mich“, Datum und
+    Projekt gehen als Anweisung mit. Anhänge und Werkzeugwahl gibt es hier
+    nicht.
+  - Jede Aufgabe hat eine Kostengrenze von 5 $ (geplante Läufe ebenso).
+  - **Ohne Netz** bleibt eine neue Aufgabe als „wartet auf Netz“ stehen (mit
+    „Nicht senden“) und startet von selbst, sobald wieder Netz da ist – beim
+    Ereignis `online`, beim Öffnen von „Code“ und beim nächsten Start; nie
+    doppelt. Die Liste vom letzten Mal bleibt auf dem Gerät.
+- **Geplante Aufgaben** (über ⋮ im Bereich Code): Claude erledigt etwas zu
+  festen Zeiten von selbst – stündlich, täglich, werktags oder wöchentlich,
+  Zeit in Deutschland (`Europe/Berlin`). Das sind „Deployments“ von Managed
+  Agents; jeder Lauf erscheint als Aufgabe (mit Uhr) in der Liste. „Jetzt
+  ausführen“, „Pausieren“/„Fortsetzen“ und „Löschen“ (archiviert das
+  Deployment; schon gelaufene Aufgaben bleiben). Neue geplante Aufgaben
+  brauchen Netz.
 
 ## Einrichten
 
@@ -286,6 +322,12 @@ Sonnet 5.5 kostet die Hälfte von Opus (2 $ / 10 $), Haiku 5.5 fast nichts
 (0,10 $ / 0,50 $). Fable 5.2 kostet doppelt so viel wie Opus (8 $ / 40 $).
 Opus 5 und Opus 4.8 kosten 5 $ / 25 $, Sonnet 5 2 $ / 10 $.
 
+Aufgaben im Bereich Code kosten die Tokens zu Listenpreisen plus 0,08 $ pro
+Stunde Laufzeit (nur solange Claude arbeitet), Websuche 1 Cent pro Suche;
+jede Aufgabe höchstens 5 $. Die Funktion schreibt die Kosten jeder Aufgabe
+laufend in `fragmal_kosten` (Modell `agent:…`), sie zählen also zum
+Guthaben in der Anzeige.
+
 Das monatliche API-Guthaben aus dem Abo verfällt am Ende jedes
 Abrechnungszeitraums. Ist es aufgebraucht, sagt die App das, und es geht
 erst im nächsten Monat weiter, sofern in der Console kein weiteres Guthaben
@@ -325,6 +367,13 @@ liegt.
   `app:app-verlassen`, `app:app-zurueck`) und schickt ihre Fassung mit. Nur
   Ablauf, Zeiten und technische Fehlertexte, nie Inhalte. Endet ein Lauf ohne
   `fertig`, `fehler` oder `geraet-weg`, hat Supabase die Funktion beendet.
+- **Aufgaben im Bereich Code** (Managed Agents) liegen samt Verlauf und
+  Dateien bei Anthropic, bis man sie dort löscht. In Supabase steht nur, welche
+  Aufgabe wem gehört (`fragmal_aufgaben`: Sitzungs-ID, Nutzer-ID, Titel,
+  Modell, Status, Kosten, archiviert), welche geplanten Aufgaben es gibt
+  (`fragmal_plaene`: ID, Nutzer-ID, Name) und die IDs von Umgebung und Agent
+  (`fragmal_einstellung`); alle drei nur für die Funktion lesbar. Jeder sieht
+  und steuert nur seine eigenen Aufgaben. Die Umgebung hat freies Internet.
 - Dateien zum Auswerten (CSV, Excel …) liegen bei Anthropic in der Files API,
   damit Claude sie beim Code ausführen lesen kann.
 - Ein Gespräch, das auf dem Handy geführt wurde, ist auf dem Rechner nicht
@@ -339,8 +388,8 @@ liegt.
   sehr lange Antwort mittendrin abbrechen, was bis dahin angekommen ist,
   bleibt stehen, und „weiter“ setzt fort. Die alte App (ohne `fassung`)
   bekommt bei „Sehr hoch“ und „Maximal“ weiter gleich einen Stapel-Auftrag.
-- **Kein Internet:** Claude kann in dieser App nichts nachschlagen und weiß
-  das auch.
+- **Internet:** Im Chat schlägt Claude nur über die Websuche nach (wenn sie
+  an ist); im Bereich Code hat Claude freies Internet.
 
 ## Entwickeln und testen
 
@@ -399,6 +448,7 @@ anpassen.
 | `js/markdown.js` | Markdown zu sicherem HTML |
 | `js/kosten.js` | Kostenrechnung |
 | `js/projekte.js`, `js/artefakt.js`, `js/verlauf.js`, `js/anhaenge.js` | Projekte, Artefakte, Versionen, Anhänge |
+| `js/aufgaben.js`, `supabase/functions/amy-chat/agenten.ts` | Bereich Code: Aufgaben und geplante Aufgaben (Managed Agents) |
 | `js/sprache.js`, `js/schnee.js` | Diktieren und Sprachmodus, Schnee auf der Startseite |
 | `js/config.js` | Adressen von Supabase und der Funktion |
 | `sw.js`, `manifest.webmanifest`, Icons | App auf dem Home-Bildschirm, Start ohne Netz |
