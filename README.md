@@ -309,6 +309,26 @@ Einige Einzelheiten haben Gründe, die man dem Code nicht ansieht:
 - **Neuigkeiten.** Nach einer Neuerung zeigt die App einmal je Konto und Gerät
   ein kleines Fenster (`NEUIGKEIT` in `js/app.js`); wer gerade die Einführung
   gesehen hat, bekommt es nicht.
+- **Eine neue Fassung kommt von selbst (Fassung 24, 29.12.2026).** Tobi: „Ja
+  mach dass Frag mal sich selbst aktualisiert“. Vorher lud die App nur neu,
+  wenn das Handy sie ganz neu startete – das iPhone hält sie aber tagelang im
+  Speicher, und Fassung 23 wäre bei Amy erst angekommen, wenn sie die App
+  weggewischt hätte. Jetzt wie in Mahlzeit und „Meine Apps“: Beim
+  Zurückkommen und wenn das Netz wiederkommt fragt die App den Browser nach
+  einem neuen `sw.js` (höchstens alle zehn Minuten). Übernimmt ein neuer
+  Worker (`skipWaiting`, `clients.claim`), lädt die Seite einmal neu
+  (`neuLadenWennFrei()` in `js/app.js`) – aber nur, wenn nichts verloren geht
+  (`darfNeuLaden()`): keine entstehende Antwort, nichts getippt oder
+  angehängt, kein Inkognito-Chat (der ist nirgends gespeichert), kein offenes
+  Fenster oder Artefakt, kein Diktat, und nur aus einem Gespräch oder von der
+  Startseite. Sonst wartet das Neuladen auf den nächsten Wechsel in den
+  Hintergrund oder zurück. Danach ist dasselbe Gespräch an derselben Stelle
+  wieder auf (`platzMerken()`, `platzHolen()`, `sessionStorage`, gilt eine
+  Minute). Dafür zählt `VERSION` in `sw.js` mit jeder Fassung mit, und der
+  Worker wird auch lokal angemeldet (vorher nur unter https – die Tests
+  liefen ohne ihn). Geprüft in `tests/app.test.mjs` („Neue Fassung kommt von
+  selbst …“, mit einem echten Worker und einer vom Testserver ausgetauschten
+  Fassung) und `tests/einheit.test.mjs` („VERSION im Service Worker …“).
 
 ## Was es kostet
 
@@ -452,9 +472,11 @@ echten Konfiguration).
 Anmeldung selbst, deshalb ist die Prüfung durch die Plattform aus
 (siehe `supabase/config.toml`).
 
-**Neue Fassung der App:** In `js/app.js` `FASSUNG` hochzählen. Kommen
-Dateien dazu oder fallen weg, auch `SHELL` und `VERSION` in `sw.js`
-anpassen.
+**Neue Fassung der App:** In `js/app.js` `FASSUNG` und in `sw.js` `VERSION`
+zusammen hochzählen (`'24'` und `'v24'`; ein Test prüft, dass sie
+zusammenpassen) – an der neuen `VERSION` merkt die offene App, dass es eine
+neue Fassung gibt. Kommen Dateien dazu oder fallen weg, auch `SHELL` in
+`sw.js` anpassen.
 
 ## Dateien
 

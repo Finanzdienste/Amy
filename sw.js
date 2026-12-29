@@ -6,10 +6,12 @@
  * Fassung, ohne Empfang die zuletzt geladene. Anfragen an andere Adressen
  * (Supabase, die Funktion amy-chat) fasst der Service Worker nicht an.
  *
- * VERSION hochzählen, wenn Dateien dazukommen oder wegfallen.
+ * VERSION mit jeder neuen Fassung hochzählen (wie FASSUNG in js/app.js,
+ * tests/einheit.test.mjs prüft das): Daran merkt die offene App, dass es eine
+ * neue gibt, und lädt sich neu. Neue Dateien gehören in SHELL.
  */
 
-const VERSION = 'v23';
+const VERSION = 'v24';
 const CACHE = `fragmal-${VERSION}`;
 
 const SHELL = [

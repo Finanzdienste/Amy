@@ -22,7 +22,9 @@ const ARTEN = {
   '.webmanifest': 'application/manifest+json',
 };
 
-export async function starteStatisch({ port = 0, konfig = null } = {}) {
+/* ersatz: Map von Pfad („/sw.js“) auf eine Funktion, die den Text der Datei
+ * ändert – so stellt ein Test eine neue Fassung bereit. */
+export async function starteStatisch({ port = 0, konfig = null, ersatz = null } = {}) {
   const server = http.createServer(async (req, res) => {
     let pfad = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (pfad.endsWith('/')) pfad += 'index.html';
@@ -38,7 +40,8 @@ export async function starteStatisch({ port = 0, konfig = null } = {}) {
       return;
     }
     try {
-      const inhalt = await fs.readFile(datei);
+      let inhalt = await fs.readFile(datei);
+      if (ersatz?.has(pfad)) inhalt = ersatz.get(pfad)(inhalt.toString('utf8'));
       res.writeHead(200, { 'Content-Type': ARTEN[path.extname(datei)] || 'application/octet-stream' });
       res.end(inhalt);
     } catch {

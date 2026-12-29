@@ -20,12 +20,11 @@ import { schnee, schneeZeit, wenigerBewegung } from './schnee.js';
 import { hoere, kannHoeren, kannSprechen, schweige, sprich, sprechenFreischalten } from './sprache.js';
 import { aufgabeSeiteHtml, aufgabenListeHtml, codeSeiteHtml, planFormHtml, plaeneSeiteHtml } from './aufgaben.js';
 import * as speicher from './store.js';
-import { KONFIG } from './config.js';
 import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '23';
+export const FASSUNG = '24';
 fassungSetzen(FASSUNG);
 
 const BEGRUESST = 'fragmal.begruesst';
@@ -370,7 +369,9 @@ async function zeigeApp() {
   zustand.ueberMich = ueberMich || '';
   zustand.modell = modellAus(modell) || VORGABE.modell;
   zustand.aufwand = AUFWAENDE[aufwand] ? aufwand : VORGABE.aufwand;
-  zustand.aktuell = null;
+  // Nach dem Neuladen für eine neue Fassung: dasselbe Gespräch wieder auf
+  const platz = platzHolen(id, gespraeche);
+  zustand.aktuell = platz?.g ?? null;
   speicher.dauerhaftBitten();
 
   const feld = $('#frage');
@@ -440,6 +441,7 @@ async function zeigeApp() {
 
   zeichneListe();
   zeichneGespraech({ ansEnde: true });
+  if (platz && !platz.unten) $('#verlauf').scrollTop = platz.oben;
   ladeGuthaben({ sofort: true });
   // Aufträge, die noch im Hintergrund laufen (App war zu), wieder abholen
   for (const g of zustand.gespraeche) if (g.hintergrund && !zustand.laeufe.has(g.id)) antwortHolen(g);
@@ -2240,8 +2242,8 @@ function gedaechtnisHtml() {
  * Ohne Netz merkt sie sich die Zeit (je Konto, höchstens 50) und schickt sie
  * mit der nächsten Abfrage nach; vergessen wird sie erst, wenn die Funktion
  * sie bestätigt hat (`nachgetragen`). */
-const OFFEN_TAKT = Number(KONFIG.offenTakt) || 5 * 60_000;
-const GUTHABEN_PAUSE = Math.min(120_000, OFFEN_TAKT);
+const OFFEN_TAKT = 5 * 60_000;
+const GUTHABEN_PAUSE = 120_000;
 const BESUCHE_MAX = 50;
 
 async function gemerkteBesuche(id) {
@@ -2918,10 +2920,100 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+/* ---------- Neu laden für eine neue Fassung ---------- */
+
+/* Nichts darf dabei verloren gehen: keine entstehende Antwort, nichts
+ * Getipptes oder Angehängtes, kein Inkognito-Chat (der ist nirgends
+ * gespeichert), kein offenes Fenster oder Artefakt, kein Diktat. Und nur aus
+ * einem Gespräch oder von der Startseite – dorthin findet die App zurück. */
+function darfNeuLaden() {
+  if (!sitzung()) {
+    // Anmeldeseite und Einführung: nicht, während jemand tippt oder liest
+    return !document.querySelector('.einf') && ![...document.querySelectorAll('#anmeldeform input')].some((f) => f.value);
+  }
+  return !zustand.laeufe.size
+    && !zustand.ansicht
+    && !$('#frage')?.value && !zustand.anhaenge.length
+    && zustand.bearbeite === null && zustand.umbenennen === null
+    && !zustand.aktuell?.inkognito && !zustand.inkognito
+    && !zustand.artefakt && !zustand.hinweis
+    && !document.querySelector('dialog[open], .einf')
+    && !diktat && !globalThis.speechSynthesis?.speaking;
+}
+
+const PLATZ = 'fragmal.platz';
+
+/* Welches Gespräch offen ist und wie weit gelesen – nur für das eine
+ * Neuladen (sessionStorage, gilt eine Minute). */
+function platzMerken() {
+  try {
+    const g = zustand.aktuell;
+    const verlauf = $('#verlauf');
+    if (!g?.nachrichten.length || !verlauf) {
+      sessionStorage.removeItem(PLATZ);
+      return;
+    }
+    sessionStorage.setItem(PLATZ, JSON.stringify({
+      nutzer: nutzerId(), gespraech: g.id, oben: verlauf.scrollTop, unten: amEnde(verlauf), zeit: Date.now(),
+    }));
+  } catch {
+    // Speicher gesperrt: dann eben die Startseite
+  }
+}
+
+function platzHolen(id, gespraeche) {
+  try {
+    const p = JSON.parse(sessionStorage.getItem(PLATZ) || 'null');
+    sessionStorage.removeItem(PLATZ);
+    if (!p || p.nutzer !== id || !(Date.now() - p.zeit < 60_000)) return null;
+    const g = gespraeche.find((x) => x.id === p.gespraech);
+    return g ? { g, oben: Number(p.oben) || 0, unten: p.unten !== false } : null;
+  } catch {
+    return null;
+  }
+}
+
 /* ---------- Start ---------- */
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+/* Neue Fassung von selbst (Fassung 24, 29.12.2026). Tobi: „Ja mach dass Frag
+ * mal sich selbst aktualisiert“. Das Handy hält die App im Speicher; holt Amy
+ * sie nur nach vorn, lädt nichts neu, und der Browser sieht nicht nach einer
+ * neuen Fassung – Fassung 23 kam bei ihr erst an, als sie die App ganz
+ * geschlossen hatte. Jetzt wie in Mahlzeit und „Meine Apps“: beim
+ * Zurückkommen und wenn das Netz wiederkommt selbst nachsehen, höchstens alle
+ * zehn Minuten. Übernimmt ein neuer Worker (skipWaiting, clients.claim), lädt
+ * die Seite einmal neu – aber nur, wenn dabei nichts verloren geht
+ * (darfNeuLaden), sonst beim nächsten Wechsel in den Hintergrund oder zurück.
+ * Danach ist dasselbe Gespräch wieder auf (platzMerken, platzHolen). */
+let neueFassung = false; // ein neuer Worker hat übernommen, das Neuladen steht noch aus
+
+function neuLadenWennFrei() {
+  if (!neueFassung || !darfNeuLaden()) return;
+  neueFassung = false;
+  platzMerken();
+  location.reload();
+}
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // Beim allerersten Öffnen übernimmt der Worker auch – das ist keine neue Fassung
+  const warGesteuert = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!warGesteuert) return;
+    neueFassung = true;
+    neuLadenWennFrei();
+  });
   navigator.serviceWorker.register('sw.js').catch(() => {});
+  let nachgesehen = -Infinity;
+  const nachNeuemSehen = () => {
+    if (performance.now() - nachgesehen < 10 * 60_000) return;
+    nachgesehen = performance.now();
+    Promise.resolve().then(() => navigator.serviceWorker.getRegistration()).then((r) => r && r.update()).catch(() => {});
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) nachNeuemSehen();
+    neuLadenWennFrei();
+  });
+  addEventListener('online', nachNeuemSehen);
 }
 
 if (sitzung()) {
