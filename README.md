@@ -353,7 +353,28 @@ liegt.
   als Neuigkeit („Gut zu wissen: Tobi sieht die Uhrzeiten“, Kennung
   `nutzung-1`) und dauerhaft in den Einstellungen unter „Konto“. Geprüft in
   `tests/funktion.test.mjs` („Nutzung: …“) und `tests/app.test.mjs`
-  („Neuigkeit: …“). Seit v19 (21.12.2026) löscht `sw.js` beim Aktivieren nur
+  („Neuigkeit: …“).
+  **Seit Fassung 23 (29.12.2026) auch beim Zurückkommen** – Tobi: „Eigentlich
+  hat sie die app eben benutzt“ (in seiner Übersicht stand der 27.12.). Im
+  Protokoll von Supabase kam in 24 Stunden keine einzige Anfrage der App an:
+  Sie fragte das Guthaben nur beim Laden der Seite ab (dazu nach einer
+  Antwort und in den Einstellungen) – „beim Zurückkommen“ stand hier, war
+  aber nie gebaut. Das iPhone hält die App tagelang im Speicher; wer sie nach
+  vorn holt und nur liest oder tippt, lädt nichts neu. Jetzt fragt
+  `ladeGuthaben()` auch bei `visibilitychange` (wieder vorn), bei `pageshow`
+  aus dem Seitenspeicher und alle fünf Minuten, solange die App vorn ist und
+  jemand tippt oder blättert (`OFFEN_TAKT`, `daGewesen()`; im Hintergrund
+  nie, höchstens alle zwei Minuten – eine App, die bloß offen daliegt, zählt
+  nicht). **Ohne Netz** merkt sie sich die Zeit (IndexedDB, Einstellung
+  `besuche` je Konto, höchstens 50) und schickt sie mit der nächsten Abfrage
+  als `nachtrag` – auch gleich beim Ereignis `online`; die Funktion nimmt nur
+  gültige Zeiten der letzten 30 Tage (`nachtragZeiten()`) und bestätigt sie
+  mit `nachgetragen`, erst dann vergisst die App sie. Der zuletzt gezeigte
+  Stand des Guthabens bleibt ohne Netz stehen. Tobis Übersicht fasst die
+  Zeiten zu Besuchen zusammen (30 Minuten Pause trennen), mehr Zeilen machen
+  dort also keinen Besuch mehr. Seitdem zählt `VERSION` in `sw.js` mit `FASSUNG`
+  mit. Geprüft in `tests/app.test.mjs` („Lebenszeichen …“, mit gestellter
+  Uhr) und `tests/funktion.test.mjs` („Nutzung: Zeiten ohne Netz …“). Seit v19 (21.12.2026) löscht `sw.js` beim Aktivieren nur
   noch eigene alte Vorräte (`fragmal-…`); vorher hätte jeder neue Worker die
   der anderen Apps unter finanzdienste.github.io mitgelöscht (v17 und v18
   haben das getan).

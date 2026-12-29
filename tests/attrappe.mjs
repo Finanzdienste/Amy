@@ -320,7 +320,8 @@ export async function starteAttrappe() {
         return;
       }
       if (url.pathname === '/rest/v1/fragmal_nutzung' && req.method === 'POST') {
-        nutzung.push({ ...daten, zeit: new Date().toISOString() });
+        // Eine Zeile (die Datenbank setzt die Zeit) oder mehrere mit eigener Zeit (Nachtrag ohne Netz, Fassung 23)
+        for (const z of Array.isArray(daten) ? daten : [daten]) nutzung.push({ ...z, zeit: z.zeit || new Date().toISOString() });
         res.writeHead(201);
         res.end();
         return;

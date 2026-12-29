@@ -20,11 +20,12 @@ import { schnee, schneeZeit, wenigerBewegung } from './schnee.js';
 import { hoere, kannHoeren, kannSprechen, schweige, sprich, sprechenFreischalten } from './sprache.js';
 import { aufgabeSeiteHtml, aufgabenListeHtml, codeSeiteHtml, planFormHtml, plaeneSeiteHtml } from './aufgaben.js';
 import * as speicher from './store.js';
+import { KONFIG } from './config.js';
 import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '22';
+export const FASSUNG = '23';
 fassungSetzen(FASSUNG);
 
 const BEGRUESST = 'fragmal.begruesst';
@@ -2143,12 +2144,16 @@ document.addEventListener('visibilitychange', () => {
     melde(lauf, document.hidden ? 'app-verlassen' : 'app-zurueck', `zeichen=${lauf.text.length}`);
   }
   if (!document.hidden) nachholen();
+  // Fassung 23: Zurückkommen zählt als geöffnet (ladeGuthaben)
+  daGewesen();
   codeTaktStellen();
   if (!document.hidden && zustand.ansicht?.aufgabe) aufgabeAbfragen(zustand.ansicht.aufgabe);
 });
 
 addEventListener('online', () => {
   wartendeSenden();
+  // Was ohne Netz gemerkt wurde (wann die App offen war), geht jetzt mit
+  daGewesen({ sofort: true });
   if (zustand.ansicht?.aufgabe) aufgabeAbfragen(zustand.ansicht.aufgabe);
   if (zustand.ansicht === 'code') ladeAufgaben();
 });
@@ -2223,21 +2228,92 @@ function gedaechtnisHtml() {
 
 /* ---------- API-Guthaben ---------- */
 
+/* Die Abfrage ist zugleich das Lebenszeichen der App: Die Funktion merkt
+ * sich die Zeit, Tobis Übersicht zeigt daraus, wann die App benutzt wird.
+ *
+ * Fassung 23 (29.12.2026) – Tobi: „Eigentlich hat sie die app eben benutzt“,
+ * in der Übersicht stand der 27.12. Abgefragt wurde nur beim Laden der Seite,
+ * nach einer Antwort und in den Einstellungen. Das iPhone hält die App aber
+ * tagelang im Speicher: Holt Amy sie nach vorn und liest oder tippt nur, lädt
+ * nichts neu, und es kam nichts an. Jetzt auch beim Zurückkommen und alle
+ * fünf Minuten, solange die App vorn ist und jemand tippt oder blättert.
+ * Ohne Netz merkt sie sich die Zeit (je Konto, höchstens 50) und schickt sie
+ * mit der nächsten Abfrage nach; vergessen wird sie erst, wenn die Funktion
+ * sie bestätigt hat (`nachgetragen`). */
+const OFFEN_TAKT = Number(KONFIG.offenTakt) || 5 * 60_000;
+const GUTHABEN_PAUSE = Math.min(120_000, OFFEN_TAKT);
+const BESUCHE_MAX = 50;
+
+async function gemerkteBesuche(id) {
+  try {
+    const liste = await speicher.holeEinstellung(id, 'besuche');
+    return Array.isArray(liste) ? liste.filter((z) => typeof z === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function besuchMerken(id, zeit) {
+  if (!id) return;
+  try {
+    await speicher.setzeEinstellung(id, 'besuche', [...(await gemerkteBesuche(id)), zeit].slice(-BESUCHE_MAX));
+  } catch {
+    // Speicher voll oder gesperrt: dann fehlt diese eine Zeit
+  }
+}
+
 /* Holt den Stand höchstens alle zwei Minuten (die Funktion selbst fragt
  * Anthropic höchstens alle fünf). */
 async function ladeGuthaben({ sofort = false } = {}) {
-  if (!sofort && zustand.guthabenZeit && Date.now() - zustand.guthabenZeit < 120_000) return;
+  if (!sofort && zustand.guthabenZeit && Date.now() - zustand.guthabenZeit < GUTHABEN_PAUSE) return;
   zustand.guthabenZeit = Date.now();
+  const zeit = new Date().toISOString();
+  const id = nutzerId();
   let token;
   try {
     token = await gueltigesToken();
   } catch {
+    // Ohne Netz ließ sich die Anmeldung nicht auffrischen
+    await besuchMerken(id, zeit);
     return;
   }
   if (!token) return;
-  zustand.guthaben = await verbrauchHolen({ token });
+  const nachtrag = await gemerkteBesuche(id);
+  const stand = await verbrauchHolen({ token, nachtrag });
+  if (stand.netz) {
+    await besuchMerken(id, zeit);
+    // Der zuletzt gezeigte Stand bleibt stehen
+    if (zustand.guthaben) return;
+  } else if (typeof stand.nachgetragen === 'number' && nachtrag.length) {
+    // Was inzwischen dazukam, bleibt
+    const rest = (await gemerkteBesuche(id)).filter((z) => !nachtrag.includes(z));
+    try {
+      await speicher.setzeEinstellung(id, 'besuche', rest);
+    } catch {
+      // dann kommen sie noch einmal mit; doppelte Zeiten ändern in der Übersicht nichts
+    }
+  }
+  zustand.guthaben = stand;
   zeichneGuthaben();
 }
+
+/* Wieder vorn – auch aus dem Speicher des Handys, ohne dass die Seite neu
+ * lädt – oder immer noch vorn. Nicht im Hintergrund: Da benutzt sie niemand.
+ * Im Takt nur, wenn seit dem letzten Mal getippt oder geblättert wurde: Eine
+ * App, die bloß offen daliegt, ist nicht benutzt. */
+let bewegt = false;
+for (const art of ['pointerdown', 'keydown', 'touchstart', 'scroll']) {
+  addEventListener(art, () => { bewegt = true; }, { capture: true, passive: true });
+}
+
+function daGewesen({ sofort = false, takt = false } = {}) {
+  if (document.hidden || !sitzung()) return;
+  if (takt && !bewegt) return;
+  bewegt = false;
+  ladeGuthaben({ sofort });
+}
+setInterval(() => daGewesen({ takt: true }), OFFEN_TAKT);
+addEventListener('pageshow', (e) => { if (e.persisted) daGewesen(); });
 
 function guthabenHtml(g, { ausfuehrlich = false } = {}) {
   if (!g) return ausfuehrlich ? '<p class="klein">Wird geladen …</p>' : '';
