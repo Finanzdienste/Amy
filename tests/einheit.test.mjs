@@ -196,3 +196,13 @@ test('Service Worker löscht nur eigene alte Vorräte, nicht die der anderen App
   assert.equal(sw.match(/caches\.delete/g).length, 1);
   assert.match(sw, /const CACHE = `fragmal-\$\{VERSION\}`/);
 });
+
+test('VERSION im Service Worker zählt mit FASSUNG mit – daran merkt die offene App die neue Fassung (Fassung 24)', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const sw = await readFile(new URL('../sw.js', import.meta.url), 'utf8');
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  const fassung = app.match(/export const FASSUNG = '(\d+)';/)[1];
+  assert.equal(sw.match(/const VERSION = '(v\d+)';/)[1], `v${fassung}`);
+  // Und der Worker übernimmt sofort, sonst käme das Neuladen nie
+  assert.ok(sw.includes('self.skipWaiting()') && sw.includes('self.clients.claim()'));
+});

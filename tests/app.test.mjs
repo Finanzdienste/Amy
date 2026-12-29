@@ -19,10 +19,12 @@ let funktion;
 let statisch;
 let browser;
 const konfig = {};
+// Pfad → Funktion, die den Text der Datei ändert: so stellt ein Test eine neue Fassung bereit
+const ersatz = new Map();
 
 before(async () => {
   attrappe = await starteAttrappe();
-  statisch = await starteStatisch({ konfig });
+  statisch = await starteStatisch({ konfig, ersatz });
   funktion = await starteFunktion({
     attrappe: attrappe.url,
     erlaubt: [NUTZER['amy@test.de'].id, NUTZER['ich@test.de'].id],
@@ -1219,6 +1221,120 @@ test('Lebenszeichen (Fassung 23, 29.12.2026): Zurückkommen zählt, vorn alle f�
 
   assert.deepEqual(fehler, []);
   await kontext.close();
+});
+
+test('Neue Fassung kommt von selbst (Fassung 24, 29.12.2026): nachsehen beim Zurückkommen, neu laden nur, wenn nichts verloren geht, dasselbe Gespräch wieder auf', async () => {
+  // Tobi: „Ja mach dass Frag mal sich selbst aktualisiert“ – das Handy hält die App im Speicher, Fassung 23 kam bei
+  // Amy erst an, als sie die App ganz geschlossen hatte. Am Handy, wie bei ihr.
+  const { seite, kontext, fehler } = await neueSeite({ viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true });
+  const warte = (ms) => new Promise((r) => setTimeout(r, ms));
+  const sichtbar = (versteckt) => seite.evaluate((v) => {
+    Object.defineProperty(document, 'hidden', { value: v, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { value: v ? 'hidden' : 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, versteckt).catch(() => { /* die Seite lädt gerade neu */ });
+  const laeuft = () => seite.evaluate(() => import(new URL('js/app.js', location.href).href).then((m) => m.FASSUNG));
+  const alteSeite = () => seite.evaluate(() => window.alteSeite === true).catch(() => false);
+  const markieren = () => seite.evaluate(() => { window.alteSeite = true; });
+  const neueFassung = (nr) => {
+    ersatz.set('/sw.js', (t) => t.replace(/const VERSION = 'v\d+';/, `const VERSION = 'v${nr}';`));
+    ersatz.set('/js/app.js', (t) => t.replace(/export const FASSUNG = '\d+';/, `export const FASSUNG = '${nr}';`));
+  };
+  // Der neue Worker hat übernommen: sein Vorrat ist da, der alte gelöscht
+  const uebernommen = async (nr) => {
+    for (let i = 0; i < 200; i++) {
+      const namen = await seite.evaluate(() => caches.keys()).catch(() => []);
+      if (namen.includes(`fragmal-v${nr}`) && namen.filter((n) => n.startsWith('fragmal-')).length === 1) return true;
+      await warte(50);
+    }
+    return false;
+  };
+  try {
+    await melde(seite, 'amy@test.de', 'geheim-amy');
+    if (await seite.locator('#neuigkeit[open]').count()) await seite.click('#neuigkeit button[value=ok]');
+    // Wie auf dem Handy nach dem ersten Öffnen: Der Worker steuert die Seite schon beim Laden. Vor dem Neuladen
+    // muss gespeichert sein, dass die Einführung gesehen ist – sonst käme sie noch einmal (so in der Prüfung
+    // bei GitHub, wo der Rechner langsamer ist).
+    const amy = NUTZER['amy@test.de'].id;
+    const gespeichert = (name) => seite.evaluate(([id, n]) => new Promise((fertig) => {
+      const auf = indexedDB.open('fragmal');
+      auf.onsuccess = () => {
+        const lesen = auf.result.transaction('einstellungen').objectStore('einstellungen').get(`${id}:${n}`);
+        lesen.onsuccess = () => fertig(lesen.result ?? null);
+      };
+    }), [amy, name]);
+    for (let i = 0; i < 200 && !((await gespeichert('eingefuehrt')) && (await gespeichert('neuigkeit'))); i++) await warte(50);
+    assert.ok(await gespeichert('neuigkeit'), 'Einführung und Neuigkeit sind als gesehen gespeichert');
+    await seite.evaluate(() => navigator.serviceWorker.ready.then(() => null));
+    await seite.reload();
+    await seite.waitForSelector('#frage');
+    assert.ok(await seite.evaluate(() => Boolean(navigator.serviceWorker.controller)), 'der Worker steuert die Seite');
+    const vorher = await laeuft();
+    await frageAmHandy(seite, 'Bleibt das Gespräch offen?');
+    await warteAufAntwort(seite);
+
+    // Nach dem Laden sieht der Browser selbst einmal nach – das ist vorbei, bevor die neue Fassung kommt
+    await warte(2500);
+    // Eine neue Fassung ist draußen. Solange die App nur offen ist, merkt sie nichts davon
+    neueFassung(998);
+    await markieren();
+    await seite.fill('#frage', 'halb getippt');
+    await warte(1500);
+    assert.ok(!(await seite.evaluate(() => caches.keys())).includes('fragmal-v998'), 'von selbst sieht der Browser nicht nach');
+    // Amy holt die App nach vorn: Die App sieht nach, der neue Worker übernimmt – aber sie lädt nicht neu,
+    // denn im Feld steht etwas Getipptes
+    await sichtbar(true);
+    await sichtbar(false);
+    assert.ok(await uebernommen(998), 'beim Zurückkommen nachgesehen: der neue Worker hat übernommen');
+    await warte(500);
+    assert.ok(await alteSeite(), 'mit Getipptem im Feld wird nicht neu geladen');
+    assert.equal(await seite.inputValue('#frage'), 'halb getippt');
+    assert.equal(await laeuft(), vorher);
+    // Das Feld ist wieder leer: Beim nächsten Wechsel (hier: in den Hintergrund) lädt sie neu
+    await seite.fill('#frage', '');
+    await warte(300);
+    assert.ok(await alteSeite(), 'mitten im Lesen passiert nichts');
+    await sichtbar(true);
+    await seite.waitForFunction(() => window.alteSeite !== true && document.querySelector('#frage'));
+    assert.equal(await laeuft(), '998', 'die neue Fassung läuft');
+    // Dasselbe Gespräch ist wieder auf, nicht die Startseite
+    await seite.waitForSelector('.von-claude .md:has-text("Bleibt das Gespräch offen?")');
+    assert.equal(await seite.locator('.leer.start').count(), 0);
+
+    // Ein Inkognito-Chat ist nirgends gespeichert: Solange er offen ist, wird nicht neu geladen
+    await seite.click('.knopf-kreis[data-act=neu]');
+    await seite.click('[data-act=inkognito-umschalten]');
+    await seite.waitForSelector('.inkognito-start');
+    await frageAmHandy(seite, 'Nur für jetzt');
+    await warteAufAntwort(seite);
+    await warte(2500);
+    neueFassung(999);
+    await markieren();
+    await warte(1500);
+    assert.ok(!(await seite.evaluate(() => caches.keys())).includes('fragmal-v999'), 'wieder: von selbst nicht');
+    await sichtbar(true);
+    await sichtbar(false);
+    assert.ok(await uebernommen(999), 'wieder nachgesehen');
+    await warte(500);
+    assert.ok(await alteSeite(), 'ein offener Inkognito-Chat wird nicht weggeladen');
+    await seite.waitForSelector('.von-claude .md:has-text("Nur für jetzt")');
+    // Neuer Chat (Inkognito ist damit zu Ende), App kurz weg: jetzt lädt sie neu, auf die Startseite
+    await seite.click('.knopf-kreis[data-act=neu]');
+    await sichtbar(true);
+    await seite.waitForFunction(() => window.alteSeite !== true && document.querySelector('#frage'));
+    assert.equal(await laeuft(), '999');
+    await seite.waitForSelector('.leer.start');
+    // Nur einmal: danach bleibt die Seite stehen
+    await markieren();
+    await sichtbar(true);
+    await sichtbar(false);
+    await warte(600);
+    assert.ok(await alteSeite(), 'ohne neue Fassung kein Neuladen');
+    assert.deepEqual(fehler, []);
+  } finally {
+    ersatz.clear();
+    await kontext.close();
+  }
 });
 
 test('Einführung am Rechner: ohne Home-Bildschirm-Seite', async () => {
