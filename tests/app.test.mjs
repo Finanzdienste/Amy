@@ -1261,11 +1261,16 @@ test('Neue Fassung kommt von selbst (Fassung 24, 29.12.2026): nachsehen beim Zur
     await frageAmHandy(seite, 'Bleibt das Gespräch offen?');
     await warteAufAntwort(seite);
 
-    // Eine neue Fassung ist draußen. Amy hat etwas getippt und holt die App nach vorn:
-    // Die App sieht nach, der neue Worker übernimmt – aber sie lädt nicht neu.
+    // Nach dem Laden sieht der Browser selbst einmal nach – das ist vorbei, bevor die neue Fassung kommt
+    await warte(2500);
+    // Eine neue Fassung ist draußen. Solange die App nur offen ist, merkt sie nichts davon
     neueFassung(998);
     await markieren();
     await seite.fill('#frage', 'halb getippt');
+    await warte(1500);
+    assert.ok(!(await seite.evaluate(() => caches.keys())).includes('fragmal-v998'), 'von selbst sieht der Browser nicht nach');
+    // Amy holt die App nach vorn: Die App sieht nach, der neue Worker übernimmt – aber sie lädt nicht neu,
+    // denn im Feld steht etwas Getipptes
     await sichtbar(true);
     await sichtbar(false);
     assert.ok(await uebernommen(998), 'beim Zurückkommen nachgesehen: der neue Worker hat übernommen');
@@ -1290,8 +1295,11 @@ test('Neue Fassung kommt von selbst (Fassung 24, 29.12.2026): nachsehen beim Zur
     await seite.waitForSelector('.inkognito-start');
     await frageAmHandy(seite, 'Nur für jetzt');
     await warteAufAntwort(seite);
+    await warte(2500);
     neueFassung(999);
     await markieren();
+    await warte(1500);
+    assert.ok(!(await seite.evaluate(() => caches.keys())).includes('fragmal-v999'), 'wieder: von selbst nicht');
     await sichtbar(true);
     await sichtbar(false);
     assert.ok(await uebernommen(999), 'wieder nachgesehen');
