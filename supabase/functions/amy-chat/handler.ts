@@ -476,7 +476,17 @@ export async function kostenMerken(env: Umgebung, nutzer: string, modell: string
  * geöffnet wurde (art "offen", die Abfrage des Guthabens beim Start und beim
  * Zurückkommen) oder eine Frage kam (art "frage"). Kein Text, kein Modell,
  * keine Datei. Tobis Übersicht „Meine Apps“ liest daraus die Uhrzeiten; in der
- * App steht, dass er das sieht (Neuigkeit „nutzung-1“, Einstellungen). */
+ * App steht, dass er das sieht (Neuigkeit „nutzung-1“, Einstellungen).
+ *
+ * Seit Fassung 23 (29.12.2026, Tobi: „Eigentlich hat sie die app eben
+ * benutzt“ – in der Übersicht stand der 27.12.): Die App fragt das Guthaben
+ * wirklich beim Zurückkommen ab (bis dahin nur beim Laden der Seite) und alle
+ * fünf Minuten, solange sie vorn ist. War sie ohne Netz offen, merkt sie sich
+ * die Zeiten und schickt sie mit der nächsten Abfrage als `nachtrag` –
+ * nutzungNachtragen() nimmt höchstens 50 aus den letzten 30 Tagen und
+ * bestätigt sie in der Antwort (`nachgetragen`: wie viele gespeichert sind).
+ * Erst dann vergisst die App sie; ohne Bestätigung (Datenbank hakt, ältere
+ * Funktion) schickt sie sie beim nächsten Mal wieder. */
 async function nutzungMerken(env: Umgebung, nutzer: string, art: "offen" | "frage") {
   if (!env.secretKey) return;
   try {
@@ -488,6 +498,46 @@ async function nutzungMerken(env: Umgebung, nutzer: string, art: "offen" | "frag
     if (!antwort.ok) console.error(`Nutzung merken: HTTP ${antwort.status}`);
   } catch (fehler) {
     console.error(fehler);
+  }
+}
+
+const NACHTRAG_MAX = 50;
+const NACHTRAG_TAGE = 30;
+
+/* Zeiten, zu denen die App ohne Netz offen war: nur gültige ISO-Zeiten (UTC,
+ * „…Z“) aus den letzten 30 Tagen, nicht aus der Zukunft, jede einmal. */
+export function nachtragZeiten(roh: unknown, jetzt = Date.now()): string[] {
+  if (!Array.isArray(roh)) return [];
+  const zeiten = new Set<string>();
+  for (const x of roh.slice(0, NACHTRAG_MAX)) {
+    if (typeof x !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(x)) continue;
+    const ms = Date.parse(x);
+    if (!Number.isFinite(ms) || ms > jetzt + 60_000 || ms < jetzt - NACHTRAG_TAGE * 86_400_000) continue;
+    zeiten.add(new Date(ms).toISOString());
+  }
+  return [...zeiten];
+}
+
+/* Gibt zurück, wie viele Zeiten gespeichert sind (0: keine war gültig), oder
+ * null, wenn nichts geschickt wurde oder das Speichern nicht geklappt hat. */
+async function nutzungNachtragen(env: Umgebung, nutzer: string, roh: unknown): Promise<number | null> {
+  if (!Array.isArray(roh) || !env.secretKey) return null;
+  const zeiten = nachtragZeiten(roh);
+  if (!zeiten.length) return 0;
+  try {
+    const antwort = await fetch(`${env.supabaseUrl}/rest/v1/fragmal_nutzung`, {
+      method: "POST",
+      headers: { ...datenbankKoepfe(env), Prefer: "return=minimal" },
+      body: JSON.stringify(zeiten.map((zeit) => ({ nutzer, art: "offen", zeit }))),
+    });
+    if (!antwort.ok) {
+      console.error(`Nutzung nachtragen: HTTP ${antwort.status}`);
+      return null;
+    }
+    return zeiten.length;
+  } catch (fehler) {
+    console.error(fehler);
+    return null;
   }
 }
 
@@ -862,8 +912,11 @@ export function erstelleHandler(env: Umgebung) {
     }
 
     // Seit 17.12.2026: wann die App offen war und wann gefragt wurde (nur die Zeit).
-    if (eingabe.art === "verbrauch") await nutzungMerken(env, nutzer.id, "offen");
-    else if ((!eingabe.art && (eingabe as { fortsetzen?: unknown }).fortsetzen !== true) || eingabe.art === "aufgabe-start") await nutzungMerken(env, nutzer.id, "frage");
+    let nachgetragen: number | null = null;
+    if (eingabe.art === "verbrauch") {
+      await nutzungMerken(env, nutzer.id, "offen");
+      nachgetragen = await nutzungNachtragen(env, nutzer.id, (eingabe as { nachtrag?: unknown }).nachtrag);
+    } else if ((!eingabe.art && (eingabe as { fortsetzen?: unknown }).fortsetzen !== true) || eingabe.art === "aufgabe-start") await nutzungMerken(env, nutzer.id, "frage");
 
     if (eingabe.art === "gedaechtnis" || eingabe.art === "gedaechtnis-vergessen") {
       try {
@@ -880,11 +933,13 @@ export function erstelleHandler(env: Umgebung) {
     }
 
     if (eingabe.art === "verbrauch") {
+      // Nur wenn ein Nachtrag kam und gespeichert ist: die Bestätigung für die App
+      const dazu = nachgetragen === null ? {} : { nachgetragen };
       try {
-        return json(200, await verbrauch(env), cors);
+        return json(200, { ...(await verbrauch(env)), ...dazu }, cors);
       } catch (fehler) {
         console.error(fehler);
-        return json(200, { verfuegbar: false }, cors);
+        return json(200, { verfuegbar: false, ...dazu }, cors);
       }
     }
 

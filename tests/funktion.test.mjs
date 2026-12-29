@@ -338,6 +338,57 @@ test('Nutzung: Öffnen und Fragen werden mit Uhrzeit gemerkt, nur Zeit, Nutzer u
   }
 });
 
+test('Nutzung: Zeiten ohne Netz kommen als Nachtrag an – nur gültige, nur 30 Tage zurück (Fassung 23, 29.12.2026)', async () => {
+  // Tobi: „Eigentlich hat sie die app eben benutzt“ – die App merkt sich ohne Netz, wann sie offen war
+  const vor = (ms) => new Date(Date.now() - ms).toISOString();
+  const stunden = vor(3 * 3_600_000);
+  const tage = vor(2 * 86_400_000);
+  const vorher = attrappe.nutzung.length;
+  const antwort = await post(funktion.url, {
+    token: `tok-${AMY}`,
+    koerper: { art: 'verbrauch', nachtrag: [stunden, tage, stunden, vor(40 * 86_400_000), vor(-3_600_000), 'kaputt', 42, '2026-12-01 10:00', null] },
+  });
+  assert.equal(antwort.status, 200);
+  assert.equal((await antwort.json()).nachgetragen, 2, 'die Antwort bestätigt, wie viele gespeichert sind');
+  const neu = attrappe.nutzung.slice(vorher);
+  assert.deepEqual(neu.map((z) => z.art), ['offen', 'offen', 'offen'], 'jetzt und die zwei gültigen Zeiten, jede einmal');
+  assert.deepEqual(neu.slice(1).map((z) => z.zeit).sort(), [stunden, tage].sort(), 'mit ihrer eigenen Zeit; zu alt, Zukunft und Kaputtes nicht');
+  for (const z of neu) {
+    assert.deepEqual(Object.keys(z).sort(), ['art', 'nutzer', 'zeit'], 'kein Text');
+    assert.equal(z.nutzer, AMY);
+  }
+
+  // Höchstens 50 auf einmal
+  const viele = Array.from({ length: 80 }, (_, i) => vor((i + 1) * 60_000));
+  const davor = attrappe.nutzung.length;
+  await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'verbrauch', nachtrag: viele } });
+  assert.equal(attrappe.nutzung.length - davor, 51);
+
+  // Kein Feld, kein Feld mit Unsinn: nur das Öffnen selbst, und keine Bestätigung
+  const danach = attrappe.nutzung.length;
+  const unsinn = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'verbrauch', nachtrag: 'gestern' } })).json();
+  assert.equal(attrappe.nutzung.length, danach + 1);
+  assert.ok(!('nachgetragen' in unsinn));
+  assert.ok(!('nachgetragen' in await (await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'verbrauch' } })).json()));
+  // Nur Ungültiges: nichts gespeichert, aber bestätigt – die App soll es nicht ewig wieder schicken
+  const alt = await (await post(funktion.url, { token: `tok-${AMY}`, koerper: { art: 'verbrauch', nachtrag: [vor(40 * 86_400_000)] } })).json();
+  assert.equal(alt.nachgetragen, 0);
+  assert.equal(attrappe.nutzung.length, danach + 3);
+  // Wer nicht freigeschaltet ist, trägt auch nichts nach
+  await post(funktion.url, { token: `tok-${GAST}`, koerper: { art: 'verbrauch', nachtrag: [stunden] } });
+  assert.equal(attrappe.nutzung.length, danach + 3);
+
+  // Ohne geheimen Schlüssel lässt sich nichts speichern: keine Bestätigung, die App behält die Zeiten
+  const ohne = await starteFunktion({ attrappe: attrappe.url, geheim: '', erlaubt: [AMY], urspruenge: [URSPRUNG] });
+  try {
+    const antwortOhne = await (await post(ohne.url, { token: `tok-${AMY}`, koerper: { art: 'verbrauch', nachtrag: [stunden] } })).json();
+    assert.ok(!('nachgetragen' in antwortOhne));
+    assert.equal(attrappe.nutzung.length, danach + 3);
+  } finally {
+    await ohne.schliessen();
+  }
+});
+
 test('Gedächtnis: Claude merkt sich etwas (eigenes Werkzeug), die Funktion fragt weiter und gibt alle Nachrichten zurück', async () => {
   const vorher = attrappe.anfragen.length;
   const liste = await ereignisse(await post(funktion.url, { token: `tok-${AMY}`, koerper: frageAn('Merk dir, ich trinke lieber Tee als Kaffee') }));

@@ -47,8 +47,10 @@ after(async () => {
 
 /* Ohne begruessen: true gilt das Gerät als schon begrüßt, damit die meisten
  * Tests gleich bei der Anmeldung anfangen. */
-async function neueSeite({ begruessen = false, ...optionen } = {}) {
+async function neueSeite({ begruessen = false, uhr = null, ...optionen } = {}) {
   const kontext = await browser.newContext({ viewport: { width: 1200, height: 820 }, ...optionen });
+  // Eine gestellte Uhr (läuft weiter, lässt sich vorspulen) – vor dem Laden, damit auch die Takte der App sie nehmen
+  if (uhr) await kontext.clock.install({ time: uhr });
   if (!begruessen) {
     await kontext.addInitScript(() => { try { localStorage.setItem('fragmal.begruesst', '1'); } catch { /* abgeschotteter Rahmen eines Artefakts */ } });
   }
@@ -1113,6 +1115,108 @@ test('API-Guthaben: Anzeige in Prozent in der Leiste und in den Einstellungen', 
   const text = await seite.textContent('#guthaben-einst');
   assert.match(text, /20,00\s\$ von 100,00\s\$/);
   assert.match(text, /davon Boxenstopp 15,00\s\$, Frag mal 5,00\s\$/);
+  assert.deepEqual(fehler, []);
+  await kontext.close();
+});
+
+test('Lebenszeichen (Fassung 23, 29.12.2026): Zurückkommen zählt, vorn alle fünf Minuten, ohne Netz gemerkt und nachgetragen', async () => {
+  // Tobi: „Eigentlich hat sie die app eben benutzt“ – in seiner Übersicht stand der 27.12. Die App meldete sich
+  // nur beim Laden der Seite; das iPhone hält sie aber im Speicher. Die Uhr steht eine Stunde zurück, damit die
+  // vorgespulten Zeiten für die Funktion nicht in der Zukunft liegen.
+  const start = Date.now() - 3_600_000;
+  const { seite, kontext, fehler } = await neueSeite({ uhr: new Date(start) });
+  const amy = NUTZER['amy@test.de'].id;
+  const vorher = attrappe.nutzung.length;
+  const offen = () => attrappe.nutzung.slice(vorher).filter((z) => z.art === 'offen' && z.nutzer === amy);
+  const warte = (ms) => new Promise((r) => setTimeout(r, ms));
+  const bis = async (n) => { for (let i = 0; i < 100 && offen().length < n; i++) await warte(50); return offen().length; };
+  const sichtbar = (versteckt) => seite.evaluate((v) => {
+    Object.defineProperty(document, 'hidden', { value: v, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { value: v ? 'hidden' : 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, versteckt);
+  const tippen = () => seite.locator('#frage').press('Shift');
+  const gemerkt = () => seite.evaluate((id) => new Promise((fertig) => {
+    const auf = indexedDB.open('fragmal');
+    auf.onsuccess = () => {
+      const lesen = auf.result.transaction('einstellungen').objectStore('einstellungen').get(`${id}:besuche`);
+      lesen.onsuccess = () => fertig(lesen.result || []);
+    };
+  }), amy);
+  await melde(seite, 'amy@test.de', 'geheim-amy');
+  assert.equal(await bis(1), 1, 'beim Laden der Seite: einmal');
+
+  // Im Hintergrund meldet sie sich nicht – auch nicht nach einer Viertelstunde
+  await sichtbar(true);
+  await seite.clock.fastForward('15:00');
+  await warte(400);
+  assert.equal(offen().length, 1, 'im Hintergrund: nichts');
+  // Wieder nach vorn geholt, ohne dass die Seite neu lädt: das zählt
+  await sichtbar(false);
+  assert.equal(await bis(2), 2, 'zurück aus dem Hintergrund: gemeldet');
+  // Gleich noch einmal weg und zurück: dieselbe Zeit, keine zweite Zeile
+  await sichtbar(true);
+  await sichtbar(false);
+  await warte(300);
+  assert.equal(offen().length, 2, 'binnen zwei Minuten nicht doppelt');
+  // Liegt sie nur offen da, ohne dass jemand tippt: nichts
+  await seite.clock.fastForward('05:00');
+  await warte(400);
+  assert.equal(offen().length, 2, 'offen, aber unbenutzt: nichts');
+  // Wird getippt oder geblättert: alle fünf Minuten
+  await tippen();
+  await seite.clock.fastForward('05:00');
+  assert.equal(await bis(3), 3, 'bleibt sie vorn und wird benutzt, kommt nach fünf Minuten die nächste');
+
+  // Ohne Netz: Die Funktion ist nicht zu erreichen – die App merkt sich die Zeiten
+  const sperre = (r) => r.abort('internetdisconnected');
+  await kontext.route(`${funktion.url}**`, sperre);
+  await sichtbar(true);
+  await seite.clock.fastForward('10:00');
+  await sichtbar(false);
+  await tippen();
+  await seite.clock.fastForward('05:00');
+  await warte(400);
+  assert.equal(offen().length, 3, 'ohne Netz kommt nichts an');
+  const zeiten = await gemerkt();
+  assert.equal(zeiten.length, 2, `zwei Zeiten gemerkt (${JSON.stringify(zeiten)})`);
+  assert.ok(zeiten.every((z) => Date.parse(z) > start && Date.parse(z) < Date.now()), 'mit der Uhrzeit des Geräts');
+  // Das Guthaben bleibt stehen, statt zu verschwinden
+  assert.equal(await seite.locator('#guthaben-leiste .guthaben').count(), 1, 'der letzte Stand des Guthabens bleibt');
+  await kontext.unroute(`${funktion.url}**`, sperre);
+
+  // Eine Antwort ohne Bestätigung (die Funktion vor Fassung 23, oder die Datenbank hakt): nichts wird vergessen
+  let ohneBestaetigung = 0;
+  const alteFunktion = (r) => {
+    if (r.request().method() === 'POST') ohneBestaetigung++;
+    return r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' },
+      body: JSON.stringify({ verfuegbar: false }),
+    });
+  };
+  await kontext.route(`${funktion.url}**`, alteFunktion);
+  await seite.evaluate(() => window.dispatchEvent(new Event('online')));
+  for (let i = 0; i < 100 && !ohneBestaetigung; i++) await warte(50);
+  assert.ok(ohneBestaetigung >= 1, 'mit „online“ wird gleich gesendet');
+  await warte(300);
+  assert.deepEqual(await gemerkt(), zeiten, 'ohne Bestätigung bleiben die gemerkten Zeiten');
+  await kontext.unroute(`${funktion.url}**`, alteFunktion);
+
+  // Wieder Netz, die echte Funktion: von selbst nachgetragen, nichts doppelt
+  await seite.evaluate(() => window.dispatchEvent(new Event('online')));
+  assert.equal(await bis(6), 6, 'mit „online“: jetzt und die zwei gemerkten Zeiten');
+  const angekommen = offen().map((z) => z.zeit);
+  assert.ok(zeiten.every((z) => angekommen.includes(z)), 'die gemerkten Zeiten kommen mit ihrer Uhrzeit an');
+  for (let i = 0; i < 40 && (await gemerkt()).length; i++) await warte(50);
+  assert.deepEqual(await gemerkt(), [], 'nach der Bestätigung ist nichts mehr gemerkt');
+  await tippen();
+  await seite.clock.fastForward('05:00');
+  assert.equal(await bis(7), 7, 'danach wieder nur der Takt');
+  await warte(300);
+  assert.equal(offen().length, 7, 'nichts kommt doppelt an');
+
   assert.deepEqual(fehler, []);
   await kontext.close();
 });

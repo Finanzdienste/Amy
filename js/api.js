@@ -166,8 +166,13 @@ export async function hintergrundAbfragen({ token, stapel, art = 'hintergrund', 
 
 /* Wie viel vom monatlichen API-Guthaben diese App schon verbraucht hat (alle
  * Geräte zusammen, von der Funktion mitgezählt). { verfuegbar: false }, wenn
- * etwas hakt. */
-export async function verbrauchHolen({ token }) {
+ * etwas hakt – mit `netz: true`, wenn die Funktion gar nicht zu erreichen war.
+ *
+ * Die Abfrage ist zugleich das Lebenszeichen der App (die Funktion merkt sich
+ * die Zeit, README „wann die App benutzt wird“). `nachtrag`: Zeiten, zu denen
+ * die App ohne Netz offen war. Sind sie gespeichert, steht in der Antwort
+ * `nachgetragen` (eine Zahl). */
+export async function verbrauchHolen({ token, nachtrag = [] }) {
   try {
     const antwort = await fetch(KONFIG.funktionUrl, {
       method: 'POST',
@@ -176,12 +181,12 @@ export async function verbrauchHolen({ token }) {
         apikey: KONFIG.publishableKey,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ art: 'verbrauch' }),
+      body: JSON.stringify({ art: 'verbrauch', ...(nachtrag.length ? { nachtrag } : {}) }),
     });
     if (!antwort.ok) return { verfuegbar: false };
     return await antwort.json();
   } catch {
-    return { verfuegbar: false };
+    return { verfuegbar: false, netz: true };
   }
 }
 
