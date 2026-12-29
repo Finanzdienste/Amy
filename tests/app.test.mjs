@@ -1252,7 +1252,19 @@ test('Neue Fassung kommt von selbst (Fassung 24, 29.12.2026): nachsehen beim Zur
   try {
     await melde(seite, 'amy@test.de', 'geheim-amy');
     if (await seite.locator('#neuigkeit[open]').count()) await seite.click('#neuigkeit button[value=ok]');
-    // Wie auf dem Handy nach dem ersten Öffnen: Der Worker steuert die Seite schon beim Laden
+    // Wie auf dem Handy nach dem ersten Öffnen: Der Worker steuert die Seite schon beim Laden. Vor dem Neuladen
+    // muss gespeichert sein, dass die Einführung gesehen ist – sonst käme sie noch einmal (so in der Prüfung
+    // bei GitHub, wo der Rechner langsamer ist).
+    const amy = NUTZER['amy@test.de'].id;
+    const gespeichert = (name) => seite.evaluate(([id, n]) => new Promise((fertig) => {
+      const auf = indexedDB.open('fragmal');
+      auf.onsuccess = () => {
+        const lesen = auf.result.transaction('einstellungen').objectStore('einstellungen').get(`${id}:${n}`);
+        lesen.onsuccess = () => fertig(lesen.result ?? null);
+      };
+    }), [amy, name]);
+    for (let i = 0; i < 200 && !((await gespeichert('eingefuehrt')) && (await gespeichert('neuigkeit'))); i++) await warte(50);
+    assert.ok(await gespeichert('neuigkeit'), 'Einführung und Neuigkeit sind als gesehen gespeichert');
     await seite.evaluate(() => navigator.serviceWorker.ready.then(() => null));
     await seite.reload();
     await seite.waitForSelector('#frage');
