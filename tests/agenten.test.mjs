@@ -17,7 +17,7 @@ let funktion;
 
 before(async () => {
   attrappe = await starteAttrappe();
-  funktion = await starteFunktion({ attrappe: attrappe.url, erlaubt: [AMY, ICH], urspruenge: [URSPRUNG] });
+  funktion = await starteFunktion({ attrappe: attrappe.url, erlaubt: [AMY, ICH], urspruenge: [URSPRUNG], startGeduld: 6000 });
 });
 
 after(async () => {
@@ -61,6 +61,135 @@ test('Aufgabe starten: Umgebung und Agent einmal, Sitzung mit Modell, Aufwand, B
   assert.equal(attrappe.agenten.umgebungen.length, 1);
   assert.equal(attrappe.agenten.agenten.length, 1);
   assert.deepEqual(attrappe.agenten.sitzungen.get(b.daten.sitzung).body.agent.model, { id: 'claude-opus-5-5', effort: 'medium' });
+});
+
+/* Startet eine Aufgabe mit Kennung und sagt, wie viele Sitzungen dabei entstanden sind. */
+async function starte(kennung, { text = `Aufgabe ${kennung}`, wer = AMY, mal = 1 } = {}) {
+  const vorher = attrappe.agenten.sitzungen.size;
+  const antworten = await Promise.all(Array.from({ length: mal }, () => frag({ art: 'aufgabe-start', kennung, text }, wer)));
+  return { antworten, neu: attrappe.agenten.sitzungen.size - vorher };
+}
+const vermerk = (kennung, wer = AMY) => attrappe.tabellen.starts.find((z) => z.kennung === kennung && z.nutzer === wer);
+
+test('Genau einmal (31.12.2026): Dieselbe Kennung gibt die laufende Aufgabe zurück, auch gleichzeitig', async () => {
+  // Tobi, 31.12.2026: „Ja mach“ auf „Eine Aufgabe, die ohne Netz gestellt wurde, kann doppelt starten. …“
+  const a = await starte('kennung-eins', { text: 'Räum den Schrank auf' });
+  assert.deepEqual([a.antworten[0].status, a.neu], [200, 1]);
+  const { sitzung } = a.antworten[0].daten;
+  assert.equal(attrappe.agenten.sitzungen.get(sitzung).body.metadata.kennung, 'kennung-eins');
+  assert.equal(vermerk('kennung-eins').sitzung, sitzung);
+  assert.equal(a.antworten[0].daten.schon, undefined);
+
+  // Der zweite Versuch – inzwischen ist sie fertig, und das sagt die Antwort auch
+  assert.equal((await frag({ art: 'aufgabe-stand', sitzung })).daten.status, 'fertig');
+  const b = await starte('kennung-eins', { text: 'Räum den Schrank auf' });
+  assert.deepEqual([b.antworten[0].status, b.neu], [200, 0]);
+  const { erstellt, ...rest } = b.antworten[0].daten;
+  assert.deepEqual(rest, { sitzung, titel: 'Räum den Schrank auf', status: 'fertig', schon: true });
+  assert.ok(Date.parse(erstellt) > 0);
+  assert.equal(attrappe.tabellen.aufgaben.filter((z) => z.sitzung === sitzung).length, 1, 'einmal in der Liste');
+  assert.deepEqual(attrappe.protokoll.filter((z) => z.ereignis === 'aufgabe-start').slice(-2).map((z) => z.detail), [null, 'lief schon']);
+
+  // Drei Versuche auf einmal (App zu und sofort wieder auf), und das Anlegen dauert
+  attrappe.steuerung.sitzungen = [{ warten: 1500 }];
+  const c = await starte('kennung-zwei', { mal: 3 });
+  assert.equal(c.neu, 1);
+  assert.deepEqual(c.antworten.map((x) => x.status), [200, 200, 200]);
+  assert.equal(new Set(c.antworten.map((x) => x.daten.sitzung)).size, 1, 'alle drei bekommen dieselbe');
+
+  // Eine andere Person mit derselben Kennung, eine andere Kennung und die App bis Fassung 25 (ohne): je eine eigene
+  const fremd = await starte('kennung-eins', { wer: ICH });
+  assert.equal(fremd.neu, 1);
+  assert.notEqual(fremd.antworten[0].daten.sitzung, sitzung);
+  const wieder = await starte('kennung-eins');
+  assert.deepEqual([wieder.neu, wieder.antworten[0].daten.sitzung], [0, sitzung], 'und jede behält ihre');
+  attrappe.tabellen.aufgaben.splice(attrappe.tabellen.aufgaben.findIndex((z) => z.nutzer === ICH), 1);
+  assert.equal((await starte('kennung-drei')).neu, 1);
+  assert.equal((await starte(undefined, { text: 'ohne Kennung', mal: 2 })).neu, 2);
+  assert.equal((await starte("eq.1'; drop", { text: 'unsinnige Kennung', mal: 2 })).neu, 2, 'zählt wie keine');
+});
+
+test('Genau einmal: Der erste Versuch ist mittendrin abgebrochen', async () => {
+  const start = (kennung, alter) => attrappe.tabellen.starts.push({ nutzer: AMY, kennung, sitzung: null, versuch: new Date(Date.now() - alter).toISOString() });
+
+  // Die Sitzung gab es schon, nur steht sie nirgends: Die Liste bei Anthropic kennt sie
+  const a = await starte('abbruch-eins');
+  const { sitzung } = a.antworten[0].daten;
+  vermerk('abbruch-eins').sitzung = null;
+  attrappe.tabellen.aufgaben.splice(attrappe.tabellen.aufgaben.findIndex((z) => z.sitzung === sitzung), 1);
+  await Promise.all([1, 2, 3].map(() => frag({ art: 'aufgabe-start', text: 'jüngere, damit sie blättern muss' })));
+  const b = await starte('abbruch-eins');
+  assert.deepEqual([b.neu, b.antworten[0].status, b.antworten[0].daten.sitzung], [0, 200, sitzung]);
+  assert.equal(vermerk('abbruch-eins').sitzung, sitzung);
+  assert.ok(attrappe.tabellen.aufgaben.some((z) => z.sitzung === sitzung && z.nutzer === AMY), 'und steht wieder in der Liste');
+
+  // Gerade erst vorgemerkt und noch keine Sitzung: Der andere könnte noch dabei sein – nichts starten, später noch einmal
+  start('abbruch-zwei', 20_000);
+  const c = await starte('abbruch-zwei');
+  assert.deepEqual([c.neu, c.antworten[0].status, c.antworten[0].daten.spaeter], [0, 503, true]);
+  // Nach drei Minuten ist er sicher zu Ende: Jetzt startet einer, auch wenn zwei fragen
+  vermerk('abbruch-zwei').versuch = new Date(Date.now() - 200_000).toISOString();
+  const d = await starte('abbruch-zwei', { mal: 2 });
+  assert.equal(d.neu, 1);
+  assert.deepEqual(d.antworten.map((x) => x.status), [200, 200]);
+  assert.equal(d.antworten[0].daten.sitzung, d.antworten[1].daten.sitzung);
+});
+
+test('Genau einmal: Anthropic oder die Datenbank antwortet nicht', async () => {
+  // Die Sitzung entsteht, aber die Antwort geht verloren oder ist ein Fehler. Das SDK allein versuchte es dann einfach
+  // noch einmal, und es gäbe zwei
+  for (const [kennung, wie] of [['verloren-eins', { verloren: true }], ['verloren-fehler', { status: 500, trotzdem: true }]]) {
+    attrappe.steuerung.sitzungen = [wie];
+    const a = await starte(kennung);
+    assert.deepEqual([a.neu, a.antworten[0].status], [1, 200], kennung);
+    assert.equal(attrappe.agenten.sitzungen.get(a.antworten[0].daten.sitzung).body.metadata.kennung, kennung);
+  }
+
+  // Verloren, und die Liste geht auch nicht: im Zweifel nichts starten – beim nächsten Mal klärt es sich
+  attrappe.steuerung.sitzungen = [{ verloren: true }];
+  attrappe.steuerung.ohneListe = 503;
+  const b = await starte('verloren-zwei');
+  assert.deepEqual([b.neu, b.antworten[0].status, b.antworten[0].daten.spaeter], [1, 503, true]);
+  attrappe.steuerung.ohneListe = null;
+  const b2 = await starte('verloren-zwei');
+  assert.deepEqual([b2.neu, b2.antworten[0].status], [0, 200]);
+
+  // Überlastet: Es entsteht keine, also noch einmal versuchen
+  attrappe.steuerung.sitzungen = [{ status: 529 }, { status: 429 }];
+  const c = await starte('ueberlastet');
+  assert.deepEqual([c.neu, c.antworten[0].status, attrappe.steuerung.sitzungen.length], [1, 200, 0]);
+
+  // Abgelehnt: ein klarer Fehler, und der nächste Versuch muss nicht warten
+  attrappe.steuerung.sitzungen = [{ status: 400 }];
+  const d = await starte('abgelehnt');
+  assert.deepEqual([d.neu, d.antworten[0].status, d.antworten[0].daten.spaeter], [0, 502, undefined]);
+  assert.match(d.antworten[0].daten.fehler, /abgelehnt/);
+  assert.equal(vermerk('abgelehnt'), undefined, 'wieder frei');
+  assert.equal((await starte('abgelehnt')).neu, 1);
+
+  // Ohne den Vermerk startet nichts, und ohne Eintrag in der Liste heißt es nicht „gescheitert“
+  attrappe.steuerung.kaputt = { starts: 500 };
+  const e = await starte('datenbank-weg');
+  assert.deepEqual([e.neu, e.antworten[0].status, e.antworten[0].daten.spaeter], [0, 503, true]);
+  attrappe.steuerung.kaputt = { aufgaben: 500 };
+  const f = await starte('datenbank-weg');
+  assert.deepEqual([f.neu, f.antworten[0].status, f.antworten[0].daten.spaeter], [1, 503, true]);
+  attrappe.steuerung.kaputt = {};
+  const g = await starte('datenbank-weg');
+  assert.deepEqual([g.neu, g.antworten[0].status], [0, 200]);
+  assert.equal(attrappe.tabellen.aufgaben.filter((z) => z.sitzung === g.antworten[0].daten.sitzung).length, 1);
+
+  // Fehlt die Tabelle ganz, startet sie wie früher ohne den Schutz – besser als nie, und es steht im Protokoll
+  attrappe.steuerung.kaputt = { starts: 404 };
+  const h = await starte('ohne-tabelle');
+  assert.deepEqual([h.neu, h.antworten[0].status, attrappe.protokoll.at(-1).detail], [1, 200, 'ohne Vermerk']);
+  attrappe.steuerung.kaputt = {};
+  // Nimmt Anthropic die Abfrage der Liste nicht an, bleibt es nicht für immer offen
+  attrappe.steuerung.ohneListe = 400;
+  attrappe.tabellen.starts.push({ nutzer: AMY, kennung: 'liste-falsch', sitzung: null, versuch: new Date(Date.now() - 200_000).toISOString() });
+  const i = await starte('liste-falsch');
+  assert.deepEqual([i.neu, i.antworten[0].status], [1, 200]);
+  attrappe.steuerung.ohneListe = null;
 });
 
 test('Stand: Ereignisse in kurzer Form, ab einer ID, Dateien und Kosten', async () => {

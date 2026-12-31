@@ -208,7 +208,9 @@ export async function gedaechtnis({ token, art = 'gedaechtnis', id } = {}) {
 }
 
 /* Agenten (Bereich Code) und geplante Aufgaben: { art: 'aufgabe-…' | 'plan-…', … }.
- * Ohne Netz kommt ein Fehler mit ohneNetz = true. */
+ * Ohne Netz kommt ein Fehler mit ohneNetz = true. spaeter = true heißt: Ob die
+ * Anfrage durchging, ist offen – die Funktion sagt es selbst, oder es kam gar
+ * keine Antwort von ihr (etwa 504 vom Server davor). */
 export async function aufgabenAnfrage({ token, ...daten }) {
   let antwort;
   try {
@@ -225,7 +227,11 @@ export async function aufgabenAnfrage({ token, ...daten }) {
     throw Object.assign(new Error('Dafür braucht es Netz.'), { ohneNetz: true });
   }
   const d = await antwort.json().catch(() => ({}));
-  if (!antwort.ok) throw Object.assign(new Error(d.fehler || `Fehler ${antwort.status}`), { status: antwort.status });
+  if (!antwort.ok) {
+    throw Object.assign(new Error(d.fehler || `Fehler ${antwort.status}`), {
+      status: antwort.status, spaeter: d.spaeter === true || (antwort.status >= 500 && !d.fehler),
+    });
+  }
   return d;
 }
 

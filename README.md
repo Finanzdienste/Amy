@@ -130,8 +130,27 @@ Console, nicht über ein Claude-Abo.
   - Jede Aufgabe hat eine Kostengrenze von 5 $ (geplante Läufe ebenso).
   - **Ohne Netz** bleibt eine neue Aufgabe als „wartet auf Netz“ stehen (mit
     „Nicht senden“) und startet von selbst, sobald wieder Netz da ist – beim
-    Ereignis `online`, beim Öffnen von „Code“ und beim nächsten Start; nie
-    doppelt. Die Liste vom letzten Mal bleibt auf dem Gerät.
+    Ereignis `online`, beim Öffnen von „Code“ und beim nächsten Start. Die
+    Liste vom letzten Mal bleibt auf dem Gerät.
+  - **Jede Aufgabe startet genau einmal (Fassung 26, 31.12.2026).** Auf „Eine
+    Aufgabe, die ohne Netz gestellt wurde, kann doppelt starten. … Soll ich
+    das in Frag mal auch beheben?“ sagte Tobi: „Ja mach“. Hier stand bis dahin
+    „nie doppelt“, und das stimmte nicht: Ging die App genau beim Abschicken
+    zu oder kam nur die Antwort nicht an, schickte sie die Aufgabe beim
+    nächsten Mal wieder, und es liefen zwei, jede bis 5 $. Jetzt bekommt jede
+    Aufgabe beim ersten Versuch eine zufällige Kennung, und jeder weitere trägt
+    dieselbe. Die Funktion merkt sie in `fragmal_starts` vor, bevor sie etwas
+    anlegt (`aufgabeStarten()` in `agenten.ts`); ein zweiter Versuch bekommt
+    die Aufgabe zurück, die schon läuft. Ist der erste mittendrin abgebrochen,
+    zeigt die Liste bei Anthropic, ob es sie gibt (`metadata.kennung`). Lässt
+    es sich gerade nicht klären, startet nichts, und die Antwort heißt
+    `spaeter`: Die Aufgabe bleibt stehen, und die App fragt alle 15 Sekunden
+    wieder (`AUFGABE_NOCHMAL`). Auch neu: Tippt man bei einer wartenden Aufgabe
+    „Nicht senden“, während eine andere hinausgeht, startet sie wirklich nicht
+    mehr. Im Protokoll steht bei einem zweiten Versuch `lief schon`, und
+    `ohne Vermerk`, falls die Tabelle fehlt – dann startet sie wie früher ohne
+    den Schutz. Geprüft in `tests/agenten.test.mjs` und `tests/app.test.mjs`
+    („Genau einmal …“).
 - **Geplante Aufgaben** (über ⋮ im Bereich Code): Claude erledigt etwas zu
   festen Zeiten von selbst – stündlich, täglich, werktags oder wöchentlich,
   Zeit in Deutschland (`Europe/Berlin`). Das sind „Deployments“ von Managed
@@ -442,8 +461,10 @@ liegt.
   Dateien bei Anthropic, bis man sie dort löscht. In Supabase steht nur, welche
   Aufgabe wem gehört (`fragmal_aufgaben`: Sitzungs-ID, Nutzer-ID, Titel,
   Modell, Status, Kosten, archiviert), welche geplanten Aufgaben es gibt
-  (`fragmal_plaene`: ID, Nutzer-ID, Name) und die IDs von Umgebung und Agent
-  (`fragmal_einstellung`); alle drei nur für die Funktion lesbar. Jeder sieht
+  (`fragmal_plaene`: ID, Nutzer-ID, Name), welche schon gestartet sind
+  (`fragmal_starts`: zufällige Kennung, Nutzer-ID, Zeit, Sitzungs-ID) und die
+  IDs von Umgebung und Agent (`fragmal_einstellung`); alle vier nur für die
+  Funktion lesbar. Jeder sieht
   und steuert nur seine eigenen Aufgaben. Die Umgebung hat freies Internet.
 - Dateien zum Auswerten (CSV, Excel …) liegen bei Anthropic in der Files API,
   damit Claude sie beim Code ausführen lesen kann.
@@ -502,11 +523,13 @@ echten Konfiguration).
 `supabase functions deploy sachen-push --no-verify-jwt` – dazu einmal
 `supabase/sql/sachen-push.sql` im SQL-Editor). Die Funktion prüft die
 Anmeldung selbst, deshalb ist die Prüfung durch die Plattform aus
-(siehe `supabase/config.toml`).
+(siehe `supabase/config.toml`). Ändert sich mehreres, dann in dieser
+Reihenfolge: erst die Tabellen (`supabase/sql/`), dann die Funktion, dann die
+App.
 
 **Neue Fassung der App:** An drei Stellen zusammen hochzählen: `FASSUNG` in
-`js/app.js` (`'25'`), `VERSION` in `sw.js` (`'v25'`) und die Fassung ganz oben
-in `index.html` (`'v25'`). An der neuen `VERSION` merkt der Browser, dass es
+`js/app.js` (`'26'`), `VERSION` in `sw.js` (`'v26'`) und die Fassung ganz oben
+in `index.html` (`'v26'`). An der neuen `VERSION` merkt der Browser, dass es
 eine neue Fassung gibt; passt eine der drei nicht, richtet sie sich auf keinem
 Gerät ein (`tests/einheit.test.mjs` vergleicht sie). Kommen Dateien dazu oder
 fallen weg, auch `SHELL` in `sw.js` anpassen. Nach dem Veröffentlichen mit

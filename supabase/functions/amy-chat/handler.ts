@@ -953,7 +953,7 @@ export function erstelleHandler(env: Umgebung) {
     const aufgabe = await aufgabenAnfrage(String(eingabe.art ?? ""), eingabe, client, env, nutzer.id);
     if (aufgabe) {
       if (eingabe.art === "aufgabe-start" || aufgabe.status >= 400) {
-        await protokolliere(env, prot, String(eingabe.art), aufgabe.status >= 400 ? String((aufgabe.daten as { fehler?: unknown })?.fehler ?? "") : "");
+        await protokolliere(env, prot, String(eingabe.art), aufgabe.status >= 400 ? String((aufgabe.daten as { fehler?: unknown })?.fehler ?? "") : aufgabe.hinweis);
       }
       return json(aufgabe.status, aufgabe.daten, cors);
     }

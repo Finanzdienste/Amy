@@ -20,7 +20,7 @@
  * (js/app.js, darfNeuLaden). Neue Dateien gehören in SHELL.
  */
 
-const VERSION = 'v25';
+const VERSION = 'v26';
 const CACHE = `fragmal-${VERSION}`;
 
 const SHELL = [

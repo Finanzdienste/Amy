@@ -13,7 +13,8 @@
  * sie der Person zu.
  *
  * In Supabase steht nur, welche Sitzung wem gehört (fragmal_aufgaben,
- * fragmal_plaene) und die IDs von Umgebung und Agent (fragmal_einstellung).
+ * fragmal_plaene), welche Aufgabe der App schon gestartet ist
+ * (fragmal_starts) und die IDs von Umgebung und Agent (fragmal_einstellung).
  * Inhalte liegen bei Anthropic. Kosten: Tokens zu Listenpreisen plus
  * 0,08 $ pro Stunde Laufzeit; je Aufgabe höchstens BUDGET_CENT.
  */
@@ -40,12 +41,20 @@ const BUDGET_GROSS_CENT = "2000";
 // deno-lint-ignore no-explicit-any
 type Beta = any;
 
+class Datenbankfehler extends Error {
+  status: number;
+  constructor(tabelle: string, status: number) {
+    super(`Datenbank ${tabelle}: HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 async function db(env: Umgebung, pfad: string, init: RequestInit = {}) {
   const antwort = await fetch(`${env.supabaseUrl}/rest/v1/${pfad}`, {
     ...init,
     headers: { ...datenbankKoepfe(env), ...(init.headers ?? {}) },
   });
-  if (!antwort.ok) throw new Error(`Datenbank ${pfad.split("?")[0]}: HTTP ${antwort.status}`);
+  if (!antwort.ok) throw new Datenbankfehler(pfad.split("?")[0], antwort.status);
   const text = await antwort.text();
   return text ? JSON.parse(text) : null;
 }
@@ -193,6 +202,194 @@ async function kostenNachziehen(env: Umgebung, zeile: Zeile, sitzung: any, statu
   if (neu?.length && usd > alt) await kostenMerken(env, zeile.nutzer, `agent:${zeile.modell ?? MODELL}`, usd - alt);
 }
 
+/*
+ * Jede Aufgabe startet genau einmal (31.12.2026).
+ *
+ * Die App gibt einer Aufgabe beim ersten Versuch eine Kennung und schickt bei
+ * jedem weiteren dieselbe. Kam nur die Antwort nicht an – das Netz war weg, die
+ * App ging in dem Moment zu –, bekommt der nächste Versuch die Aufgabe zurück,
+ * die schon läuft. Vorher startete er eine zweite, und jede kostet Geld.
+ *
+ * Bevor eine Sitzung entsteht, kommt die Kennung in fragmal_starts; der
+ * Primärschlüssel lässt nur einen Versuch durch. Danach steht dort die Sitzung.
+ * Fehlt sie, ist der andere Versuch noch dabei – oder er ist abgebrochen. Dann
+ * zeigt die Liste bei Anthropic, ob er noch eine angelegt hat
+ * (metadata.kennung). Neu anlegen darf erst, wenn er sicher zu Ende ist:
+ * Supabase beendet eine Funktion nach 150 Sekunden. Bis dahin heißt es
+ * „spaeter“, und die App versucht es von selbst wieder.
+ */
+export const START_TOT_MS = 180_000;
+/* So lange wartet eine Anfrage auf den anderen Versuch; die Tests stellen es kürzer. */
+const START_GEDULD_MS = Number(globalThis.Deno?.env.get("START_GEDULD_MS")) || 25_000;
+
+const warte = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+/* Ob die Aufgabe schon läuft, lässt sich gerade nicht sagen: im Zweifel nichts
+ * starten, die App fragt mit derselben Kennung wieder. */
+class Unklar extends Error {
+  constructor(grund: unknown) {
+    super("Die Aufgabe ist noch nicht sicher gestartet. Die App versucht es gleich noch einmal.");
+    console.error("Start unklar:", grund);
+  }
+}
+
+const startZeile = (nutzer: string, kennung: string) => `fragmal_starts?nutzer=eq.${nutzer}&kennung=eq.${kennung}`;
+
+/* Der Status eines Fehlers von Anthropic; 0, wenn gar keine Antwort kam. */
+const apiStatus = (fehler: unknown) => fehler instanceof Anthropic.APIError ? Number(fehler.status) || 0 : 0;
+
+/* Gibt es bei Anthropic schon eine Sitzung mit dieser Kennung? */
+async function sitzungMit(b: Beta, kennung: string, seit: number): Promise<string | null> {
+  let gesehen = 0;
+  try {
+    // Eine Minute Spielraum, falls die Uhren nicht gleich gehen
+    for await (const s of b.sessions.list({ "created_at[gte]": new Date(seit - 60_000).toISOString(), include_archived: true })) {
+      if (s.metadata?.kennung === kennung) return s.id;
+      if (++gesehen >= 1000) break;
+    }
+  } catch (fehler) {
+    // Ist die Abfrage selbst falsch, hilft kein Warten: dann wie früher, als gäbe es keine
+    const status = apiStatus(fehler);
+    if (!(status >= 400 && status < 500) || status === 408 || status === 429) throw fehler;
+    console.error("Liste der Sitzungen:", fehler);
+  }
+  return null;
+}
+
+/* Merkt den Start vor. null: Dieser Versuch ist dran. Sonst die Sitzung, die es schon gibt. */
+async function vormerken(b: Beta, env: Umgebung, nutzer: string, kennung: string): Promise<string | null> {
+  const ende = Date.now() + START_GEDULD_MS;
+  for (let runde = 1; ; runde++) {
+    const neu = await db(env, "fragmal_starts?on_conflict=nutzer,kennung", {
+      method: "POST",
+      headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
+      body: JSON.stringify({ nutzer, kennung }),
+    });
+    if (neu?.length) return null;
+    // Fehlt die Zeile jetzt, ist der andere gescheitert und hat sie freigegeben: gleich noch einmal vormerken
+    const zeile = (await db(env, `${startZeile(nutzer, kennung)}&select=sitzung,versuch`))?.[0];
+    if (zeile?.sitzung) return zeile.sitzung;
+    if (zeile) {
+      const seit = Date.parse(zeile.versuch);
+      const tot = Date.now() - seit > START_TOT_MS;
+      if (tot || runde % 4 === 0) {
+        const da = await sitzungMit(b, kennung, seit);
+        if (da) return da;
+      }
+      if (tot) {
+        // Übernehmen darf nur, wer den alten Zeitpunkt noch erwischt
+        const meins = await db(env, `${startZeile(nutzer, kennung)}&sitzung=is.null&versuch=eq.${encodeURIComponent(zeile.versuch)}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ versuch: new Date().toISOString() }),
+        });
+        if (meins?.length) return null;
+      }
+    }
+    if (Date.now() > ende) throw new Unklar("der andere Versuch ist noch nicht fertig");
+    await warte(1000);
+  }
+}
+
+/* Legt die Sitzung an. Wiederholen darf das nicht das SDK: Ging nur die Antwort
+ * verloren, entstünde eine zweite. Darum nach jedem unklaren Fehler erst
+ * nachsehen. Der Fehler am Ende heißt: Es gibt sicher keine Sitzung. */
+async function anlegen(b: Beta, angaben: Record<string, unknown>, kennung: string): Promise<string> {
+  const seit = Date.now();
+  for (let runde = 0; ; runde++) {
+    try {
+      return (await b.sessions.create(angaben, { maxRetries: 0, timeout: 40_000 })).id;
+    } catch (fehler) {
+      const status = apiStatus(fehler);
+      const abgelehnt = status >= 400 && status < 500 && status !== 408;
+      if (!abgelehnt) {
+        let da: string | null;
+        try {
+          da = await sitzungMit(b, kennung, seit);
+        } catch {
+          throw new Unklar(fehler);
+        }
+        if (da) return da;
+      }
+      if (runde >= 2 || (abgelehnt && status !== 409 && status !== 429)) throw fehler;
+      await warte(1000 * 2 ** runde);
+    }
+  }
+}
+
+/* Startet eine Aufgabe oder findet die, die mit dieser Kennung schon läuft.
+ * Ohne Kennung (App bis Fassung 25) startet jede Anfrage eine neue. hinweis
+ * kommt ins Protokoll. */
+async function aufgabeStarten(
+  b: Beta,
+  env: Umgebung,
+  nutzer: string,
+  // deno-lint-ignore no-explicit-any
+  e: any,
+  text: string,
+): Promise<{ daten: Record<string, unknown>; hinweis?: string }> {
+  let kennung = /^[\w-]{8,80}$/.test(String(e.kennung ?? "")) ? String(e.kennung) : null;
+  let hinweis: string | undefined;
+  let sitzung: string | null = null;
+  if (kennung) {
+    try {
+      sitzung = await vormerken(b, env, nutzer, kennung);
+    } catch (fehler) {
+      // Bis hierher hat dieser Versuch nichts gestartet
+      if (fehler instanceof Unklar) throw fehler;
+      // Fehlt die Tabelle oder das Recht darauf, hilft kein Warten: lieber wie früher starten als nie
+      if (!(fehler instanceof Datenbankfehler && [400, 401, 403, 404].includes(fehler.status))) throw new Unklar(fehler);
+      console.error(fehler);
+      kennung = null;
+      hinweis = "ohne Vermerk";
+    }
+  }
+  const schon = sitzung !== null;
+
+  const titel = String(e.titel ?? "").trim().slice(0, 120) || text.replace(/\s+/g, " ").slice(0, 80);
+  const wahl = agentWahl(e);
+  if (!sitzung) {
+    try {
+      const { umgebung, agent } = await vorbereitet(b, env);
+      const angaben = {
+        agent: { type: "agent_with_overrides", id: agent, model: { id: wahl.modell, effort: wahl.aufwand }, system: agentSystem(e) },
+        environment_id: umgebung,
+        title: titel,
+        metadata: { app: "fragmal", nutzer, ...(kennung ? { kennung } : {}) },
+        budget: { type: "limit", max_list_cost: { amount: e.gross === true ? BUDGET_GROSS_CENT : BUDGET_CENT, currency: "USD" } },
+        initial_events: [{ type: "user.message", content: [{ type: "text", text }] }],
+      };
+      sitzung = kennung ? await anlegen(b, angaben, kennung) : (await b.sessions.create(angaben)).id as string;
+    } catch (fehler) {
+      // Sicher nicht gestartet: freigeben, damit der nächste Versuch nicht wartet
+      if (kennung && !(fehler instanceof Unklar)) {
+        await db(env, `${startZeile(nutzer, kennung)}&sitzung=is.null`, { method: "DELETE" }).catch((f) => console.error(f));
+      }
+      throw fehler;
+    }
+  }
+
+  try {
+    if (kennung) {
+      await db(env, startZeile(nutzer, kennung), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ sitzung }) });
+    }
+    await db(env, "fragmal_aufgaben?on_conflict=sitzung", {
+      method: "POST",
+      headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
+      body: JSON.stringify({ sitzung, nutzer, titel, modell: wahl.modell, status: "laeuft" }),
+    });
+    if (!schon) return { daten: { sitzung, titel, status: "laeuft" }, hinweis };
+    const zeile = await aufgabeVon(env, nutzer, sitzung);
+    return {
+      daten: { sitzung, titel: zeile?.titel || titel, status: zeile?.status ?? "laeuft", erstellt: zeile?.erstellt ?? null, schon },
+      hinweis: "lief schon",
+    };
+  } catch (fehler) {
+    // Sie läuft, nur der Eintrag fehlt: Die App darf nicht hören, der Start sei gescheitert
+    throw kennung ? new Unklar(fehler) : fehler;
+  }
+}
+
 async function alleEreignisse(b: Beta, sitzung: string) {
   const liste: Record<string, unknown>[] = [];
   for await (const e of b.sessions.events.list(sitzung, { limit: 1000 })) {
@@ -292,7 +489,7 @@ export async function aufgabenAnfrage(
   client: Anthropic,
   env: Umgebung,
   nutzer: string,
-): Promise<{ status: number; daten: unknown } | null> {
+): Promise<{ status: number; daten: unknown; hinweis?: string } | null> {
   if (!art.startsWith("aufgabe-") && !art.startsWith("plan-")) return null;
   if (!env.secretKey) return { status: 500, daten: { fehler: "Ohne Datenbank gehen keine Aufgaben." } };
   const b: Beta = client.beta;
@@ -301,23 +498,11 @@ export async function aufgabenAnfrage(
       const text = String(e.text ?? "").trim();
       if (!text) return { status: 400, daten: { fehler: "Was soll Claude tun?" } };
       if (text.length > 100_000) return { status: 413, daten: { fehler: "Die Aufgabe ist zu lang." } };
-      const wahl = agentWahl(e);
-      const { umgebung, agent } = await vorbereitet(b, env);
-      const titel = String(e.titel ?? "").trim().slice(0, 120) || text.replace(/\s+/g, " ").slice(0, 80);
-      const s = await b.sessions.create({
-        agent: { type: "agent_with_overrides", id: agent, model: { id: wahl.modell, effort: wahl.aufwand }, system: agentSystem(e) },
-        environment_id: umgebung,
-        title: titel,
-        metadata: { app: "fragmal", nutzer },
-        budget: { type: "limit", max_list_cost: { amount: e.gross === true ? BUDGET_GROSS_CENT : BUDGET_CENT, currency: "USD" } },
-        initial_events: [{ type: "user.message", content: [{ type: "text", text }] }],
-      });
-      await db(env, "fragmal_aufgaben", {
-        method: "POST",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ sitzung: s.id, nutzer, titel, modell: wahl.modell, status: "laeuft" }),
-      });
-      return { status: 200, daten: { sitzung: s.id, titel, status: "laeuft" } };
+      const start = aufgabeStarten(b, env, nutzer, e, text);
+      // Zu Ende bringen, auch wenn das Handy inzwischen aufgelegt hat (gibt es nur bei Supabase)
+      // deno-lint-ignore no-explicit-any
+      (globalThis as any).EdgeRuntime?.waitUntil?.(start.catch(() => {}));
+      return { status: 200, ...(await start) };
     }
 
     if (art === "aufgabe-liste") {
@@ -492,6 +677,7 @@ export async function aufgabenAnfrage(
     }
     return { status: 400, daten: { fehler: "Unbekannte Anfrage." } };
   } catch (fehler) {
+    if (fehler instanceof Unklar) return { status: 503, daten: { fehler: fehler.message, spaeter: true } };
     console.error(fehler);
     if (fehler instanceof Anthropic.NotFoundError) return { status: 404, daten: { fehler: "Bei Anthropic gibt es das nicht mehr." } };
     return { status: 502, daten: { fehler: fehler instanceof Anthropic.APIError ? fehlerText(fehler) : String((fehler as Error)?.message ?? fehler).slice(0, 300) } };
