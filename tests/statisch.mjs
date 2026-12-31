@@ -23,13 +23,21 @@ const ARTEN = {
 };
 
 /* ersatz: Map von Pfad („/sw.js“) auf eine Funktion, die den Text der Datei
- * ändert – so stellt ein Test eine neue Fassung bereit. */
-export async function starteStatisch({ port = 0, konfig = null, ersatz = null } = {}) {
+ * ändert – so stellt ein Test eine neue Fassung bereit.
+ * lage: gilt für jede Anfrage neu, darf sich also zwischendurch ändern.
+ *   netz      netz(pfad) === false: Die Verbindung bricht ab, als wäre das Netz weg
+ *   haltbar   Sekunden, die der Browser Dateien ohne Nachfrage wiederverwendet; GitHub Pages gibt 600 */
+export async function starteStatisch({ port = 0, konfig = null, ersatz = null, lage = {} } = {}) {
   const server = http.createServer(async (req, res) => {
     let pfad = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (pfad.endsWith('/')) pfad += 'index.html';
+    if (lage.netz && !lage.netz(pfad)) {
+      req.socket.destroy();
+      return;
+    }
+    const kopf = lage.haltbar ? { 'Cache-Control': `max-age=${lage.haltbar}` } : {};
     if (konfig && pfad === '/js/config.js') {
-      res.writeHead(200, { 'Content-Type': ARTEN['.js'] });
+      res.writeHead(200, { 'Content-Type': ARTEN['.js'], ...kopf });
       res.end(`export const KONFIG = ${JSON.stringify(konfig)};\n`);
       return;
     }
@@ -42,7 +50,7 @@ export async function starteStatisch({ port = 0, konfig = null, ersatz = null } 
     try {
       let inhalt = await fs.readFile(datei);
       if (ersatz?.has(pfad)) inhalt = ersatz.get(pfad)(inhalt.toString('utf8'));
-      res.writeHead(200, { 'Content-Type': ARTEN[path.extname(datei)] || 'application/octet-stream' });
+      res.writeHead(200, { 'Content-Type': ARTEN[path.extname(datei)] || 'application/octet-stream', ...kopf });
       res.end(inhalt);
     } catch {
       res.writeHead(404);

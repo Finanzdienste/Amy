@@ -22,3 +22,16 @@ Was gerade läuft, zeigt `get_session` (`model`, `effort_level`, `context_usage`
   wenn eine Ursache nach dem ersten Durchgang unklar bleibt oder ein Fehler
   nach einer Korrektur wiederkommt. Fable kostet kein Nutzungsguthaben (Tobi, 26.11.2026; Guthaben kostet nur
   die Claude-API).
+
+## Neue Fassung der App
+- Nach jeder Änderung an einer Datei aus `SHELL` (`sw.js`): `FASSUNG` in
+  `js/app.js`, `VERSION` in `sw.js` und die Fassung oben in `index.html`
+  zusammen hochzählen; neue Dateien in `SHELL`. Passt eine der drei nicht,
+  richtet sich das Update auf keinem Gerät ein (README „Seite und Code aus
+  einer Fassung“; `tests/einheit.test.mjs` vergleicht sie).
+- Wer an `sw.js`, am Kopf von `index.html` oder am Start der App etwas ändert,
+  lässt `tests/update.test.mjs` laufen. Das Skript ganz oben in `index.html`
+  bleibt stehen. Nach dem Veröffentlichen mit einem Browser nachsehen, der die
+  vorige Fassung schon hat – ein frischer merkt nichts.
+- Der Service Worker räumt nur Vorräte weg, die mit `fragmal-` beginnen: Unter
+  derselben Adresse liegen die von Tobis anderen Apps.

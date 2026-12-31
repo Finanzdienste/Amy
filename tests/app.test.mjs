@@ -1239,6 +1239,7 @@ test('Neue Fassung kommt von selbst (Fassung 24, 29.12.2026): nachsehen beim Zur
   const neueFassung = (nr) => {
     ersatz.set('/sw.js', (t) => t.replace(/const VERSION = 'v\d+';/, `const VERSION = 'v${nr}';`));
     ersatz.set('/js/app.js', (t) => t.replace(/export const FASSUNG = '\d+';/, `export const FASSUNG = '${nr}';`));
+    ersatz.set('/index.html', (t) => t.replace(/fassung: 'v\d+'/, `fassung: 'v${nr}'`));
   };
   // Der neue Worker hat übernommen: sein Vorrat ist da, der alte gelöscht
   const uebernommen = async (nr) => {
@@ -1334,6 +1335,113 @@ test('Neue Fassung kommt von selbst (Fassung 24, 29.12.2026): nachsehen beim Zur
   } finally {
     ersatz.clear();
     await kontext.close();
+  }
+});
+
+test('Neue Fassung mitten im Senden (Fassung 25, 31.12.2026): eine wartende Aufgabe startet genau einmal, eine Frage geht nicht verloren', async () => {
+  // Seit Fassung 25 übernimmt eine neue Fassung meist kurz nach dem Öffnen – genau dann gehen auch Aufgaben hinaus, die
+  // auf Netz gewartet haben. Lüde die App dabei neu, startete jede ein zweites Mal, und jede kostet Geld.
+  const warte = (ms) => new Promise((r) => setTimeout(r, ms));
+  const { seite: erste, kontext, fehler } = await neueSeite({ viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true });
+  const neueFassung = (nr) => {
+    ersatz.set('/sw.js', (t) => t.replace(/const VERSION = 'v\d+';/, `const VERSION = 'v${nr}';`));
+    ersatz.set('/js/app.js', (t) => t.replace(/export const FASSUNG = '\d+';/, `export const FASSUNG = '${nr}';`));
+    ersatz.set('/index.html', (t) => t.replace(/fassung: 'v\d+'/, `fassung: 'v${nr}'`));
+  };
+  const uebernommen = async (seite, nr) => {
+    for (let i = 0; i < 200; i++) {
+      const namen = await seite.evaluate(() => caches.keys()).catch(() => []);
+      if (namen.filter((n) => n.startsWith('fragmal-')).join() === `fragmal-v${nr}`) return true;
+      await warte(50);
+    }
+    return false;
+  };
+  const wegUndZurueck = (seite) => seite.evaluate(() => {
+    for (const v of [true, false]) {
+      Object.defineProperty(document, 'hidden', { value: v, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  }).catch(() => { /* die Seite lädt gerade neu */ });
+  const laeuft = (seite) => seite.evaluate(() => import(new URL('js/app.js', location.href).href).then((m) => m.FASSUNG));
+  try {
+    await melde(erste, 'amy@test.de', 'geheim-amy');
+    if (await erste.locator('#neuigkeit[open]').count()) await erste.click('#neuigkeit button[value=ok]');
+    await erste.evaluate(() => navigator.serviceWorker.ready.then(() => null));
+
+    // Im Funkloch gestellt, dann die App zu
+    await erste.click('#tabs [data-act=tab-code]');
+    await erste.route(funktion.url, (r) => r.abort());
+    await kontext.setOffline(true);
+    await erste.fill('#frage', 'Nur einmal, bitte');
+    await erste.click('#senden');
+    await erste.waitForSelector('.code-karte:has-text("Wartet auf Netz")');
+    const vorher = attrappe.agenten.sitzungen.size;
+    // Erst weg von der App: Beim Schließen endet das nachgestellte Funkloch einen Moment früher als die Seite, und sie
+    // schickte die Aufgabe noch selbst
+    await erste.goto('about:blank');
+    await erste.close();
+    await kontext.setOffline(false);
+
+    // Beim nächsten Öffnen ist Netz da. Die Funktion legt die Aufgabe an, ihre Antwort braucht einen Moment – und
+    // in der Zeit übernimmt eine neue Fassung
+    const seite = await kontext.newPage();
+    seite.on('pageerror', (e) => fehler.push(String(e)));
+    let gestartet = 0;
+    let unterwegs = false;
+    await seite.route(funktion.url, async (r) => {
+      if (!/"aufgabe-start"/.test(r.request().postData() || '')) return r.continue();
+      gestartet += 1;
+      unterwegs = true;
+      const antwort = await r.fetch();
+      await warte(3000);
+      unterwegs = false;
+      return r.fulfill({ response: antwort }).catch(() => { /* die Seite ist schon weg */ });
+    });
+    await seite.goto(`${statisch.url}/`);
+    await seite.waitForSelector('#frage');
+    for (let i = 0; i < 100 && !gestartet; i++) await warte(20);
+    neueFassung(996);
+    await seite.evaluate(() => {
+      window.alteSeite = true;
+      navigator.serviceWorker.getRegistration().then((r) => r.update());
+    });
+    assert.ok(await uebernommen(seite, 996), 'die neue Fassung hat übernommen');
+    await warte(300);
+    assert.ok(unterwegs, 'die Aufgabe ist noch unterwegs');
+    assert.ok(await seite.evaluate(() => window.alteSeite === true), 'solange lädt nichts neu');
+    for (let i = 0; i < 200 && unterwegs; i++) await warte(25);
+    await warte(500);
+    await wegUndZurueck(seite);
+    await seite.waitForFunction(() => window.alteSeite !== true && document.querySelector('#frage'));
+    assert.equal(await laeuft(seite), '996', 'danach kommt sie');
+    await warte(800);
+    assert.deepEqual([gestartet, attrappe.agenten.sitzungen.size - vorher], [1, 1], 'die Aufgabe startet genau einmal');
+
+    // Eine Frage wird gerade gespeichert (hier künstlich langsam), und eine neue Fassung übernimmt
+    await seite.evaluate(() => {
+      const echt = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function langsam(...a) {
+        const anfrage = echt.apply(this, a);
+        const bis = performance.now() + 2000;
+        const dreh = () => { if (performance.now() < bis) this.get('nichts').onsuccess = dreh; };
+        if (this.name === 'gespraeche') dreh();
+        return anfrage;
+      };
+      window.alteSeite = true;
+    });
+    neueFassung(997);
+    await seite.fill('#frage', 'Kommt das an?');
+    await seite.evaluate(() => { navigator.serviceWorker.getRegistration().then((r) => r.update()); });
+    await seite.click('#senden');
+    assert.ok(await uebernommen(seite, 997), 'die nächste Fassung hat übernommen');
+    assert.equal(await seite.inputValue('#frage'), '', 'das Feld ist schon leer');
+    await seite.waitForSelector('.von-claude .md:has-text("Kommt das an?")');
+    assert.ok(await seite.evaluate(() => window.alteSeite === true), 'beim Speichern und Antworten lädt nichts neu');
+    assert.deepEqual(fehler, []);
+  } finally {
+    ersatz.clear();
+    await kontext.close();
+    attrappe.tabellen.aufgaben.length = 0; // die Tests danach fangen im Bereich Code leer an
   }
 });
 

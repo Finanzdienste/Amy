@@ -2,6 +2,22 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
+<script>
+/*
+ * Seite und Code immer aus derselben Fassung (README „Seite und Code aus einer
+ * Fassung“). Die Fassung hier, VERSION in sw.js und FASSUNG in js/app.js zählen
+ * zusammen hoch.
+ */
+var SEITE = { fassung: 'v25', laeuft: false };
+(function (sw) {
+  if (!sw || !sw.controller) return;
+  // Ist die App nicht angelaufen, lädt die Seite neu, sobald eine neue Fassung
+  // übernimmt. Läuft sie, entscheidet js/app.js (darfNeuLaden).
+  sw.addEventListener('controllerchange', function () { if (!SEITE.laeuft) location.reload(); });
+  // Gleich beim Öffnen nachsehen, ob es eine neue gibt – ehe jemand tippt
+  sw.getRegistration().then(function (r) { return r && r.update(); }).catch(function () { /* ohne Netz eben später */ });
+})(navigator.serviceWorker);
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#f7f4ef" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1b1917" media="(prefers-color-scheme: dark)">
