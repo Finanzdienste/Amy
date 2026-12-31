@@ -24,7 +24,8 @@ import {
   istInstalliert, istIOS, seitenNachAnmeldung, seitenVorAnmeldung, zeigeEinfuehrung,
 } from './einfuehrung.js';
 
-export const FASSUNG = '24';
+// Zusammen mit VERSION in sw.js und der Fassung oben in index.html hochzählen (tests/einheit.test.mjs prüft das)
+export const FASSUNG = '25';
 fassungSetzen(FASSUNG);
 
 const BEGRUESST = 'fragmal.begruesst';
@@ -1904,11 +1905,17 @@ function neuesGespraech() {
   };
 }
 
+let schreibt = 0; // so viele Gespräche werden gerade gespeichert; solange lädt die App nicht neu (darfNeuLaden)
 async function merke(g) {
   g.geaendert = Date.now();
   // Ein Inkognito-Chat lebt nur, solange er offen ist
   if (g.inkognito) return;
-  await speicher.speichereGespraech(g);
+  schreibt += 1;
+  try {
+    await speicher.speichereGespraech(g);
+  } finally {
+    schreibt -= 1;
+  }
   const rest = zustand.gespraeche.filter((x) => x.id !== g.id);
   zustand.gespraeche = [g, ...rest];
   zeichneListe();
@@ -2924,14 +2931,17 @@ document.addEventListener('keydown', (e) => {
 
 /* Nichts darf dabei verloren gehen: keine entstehende Antwort, nichts
  * Getipptes oder Angehängtes, kein Inkognito-Chat (der ist nirgends
- * gespeichert), kein offenes Fenster oder Artefakt, kein Diktat. Und nur aus
- * einem Gespräch oder von der Startseite – dorthin findet die App zurück. */
+ * gespeichert), kein offenes Fenster oder Artefakt, kein Diktat. Nicht,
+ * während ein Gespräch gespeichert wird, und nicht, während eine Aufgabe
+ * hinausgeht, die auf Netz gewartet hat – nach dem Neuladen ginge sie noch
+ * einmal los. Und nur aus einem Gespräch oder von der Startseite – dorthin
+ * findet die App zurück. */
 function darfNeuLaden() {
   if (!sitzung()) {
     // Anmeldeseite und Einführung: nicht, während jemand tippt oder liest
     return !document.querySelector('.einf') && ![...document.querySelectorAll('#anmeldeform input')].some((f) => f.value);
   }
-  return !zustand.laeufe.size
+  return !zustand.laeufe.size && !schreibt && !sendetWartende
     && !zustand.ansicht
     && !$('#frage')?.value && !zustand.anhaenge.length
     && zustand.bearbeite === null && zustand.umbenennen === null
@@ -2984,7 +2994,11 @@ function platzHolen(id, gespraeche) {
  * zehn Minuten. Übernimmt ein neuer Worker (skipWaiting, clients.claim), lädt
  * die Seite einmal neu – aber nur, wenn dabei nichts verloren geht
  * (darfNeuLaden), sonst beim nächsten Wechsel in den Hintergrund oder zurück.
- * Danach ist dasselbe Gespräch wieder auf (platzMerken, platzHolen). */
+ * Danach ist dasselbe Gespräch wieder auf (platzMerken, platzHolen).
+ *
+ * Seit Fassung 25 kommt auch beim Öffnen erst die Fassung aus dem Vorrat; die
+ * Seite sieht dabei gleich nach einer neuen (oben in index.html). Bis hierher
+ * lädt sie von selbst neu, ab SEITE.laeuft entscheidet darfNeuLaden. */
 let neueFassung = false; // ein neuer Worker hat übernommen, das Neuladen steht noch aus
 
 function neuLadenWennFrei() {
@@ -2995,13 +3009,14 @@ function neuLadenWennFrei() {
 }
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  // Beim allerersten Öffnen übernimmt der Worker auch – das ist keine neue Fassung
-  const warGesteuert = Boolean(navigator.serviceWorker.controller);
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!warGesteuert) return;
+  navigator.serviceWorker.addEventListener('controllerchange', async () => {
+    // Beim allerersten Öffnen übernimmt der Worker auch – mit derselben Fassung, die schon läuft
+    const namen = await caches.keys().catch(() => []);
+    if (!namen.some((n) => Number(/^fragmal-v(\d+)$/.exec(n)?.[1]) > Number(FASSUNG))) return;
     neueFassung = true;
     neuLadenWennFrei();
   });
+  if (window.SEITE) window.SEITE.laeuft = true;
   navigator.serviceWorker.register('sw.js').catch(() => {});
   let nachgesehen = -Infinity;
   const nachNeuemSehen = () => {

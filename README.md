@@ -329,6 +329,36 @@ Einige Einzelheiten haben Gründe, die man dem Code nicht ansieht:
   liefen ohne ihn). Geprüft in `tests/app.test.mjs` („Neue Fassung kommt von
   selbst …“, mit einem echten Worker und einer vom Testserver ausgetauschten
   Fassung) und `tests/einheit.test.mjs` („VERSION im Service Worker …“).
+- **Seite und Code aus einer Fassung (Fassung 25, 31.12.2026).** Auf „Frag mal
+  hat diesen Fehler auch. … Soll ich das in Frag mal auch beheben?“ sagte Tobi:
+  „Ja“. Bis v24 holte der Worker jede Datei einzeln zuerst vom Netz und legte
+  sie gleich in den Vorrat. Brach das Netz mitten in einem Update weg, passten
+  neue und alte Dateien nicht zusammen, und die App blieb leer, bis sie mit
+  Netz wieder aufging (mit den ausgelieferten Dateien von v24 nachgestellt).
+  Jetzt kommt alles aus `SHELL`, auch die Seite, nur aus dem Vorrat einer
+  Fassung. Ein neuer Worker holt erst alle Dateien, am Zwischenspeicher des
+  Browsers vorbei, prüft an `KENNUNG`, dass Seite und Code dieselbe Fassung
+  nennen, und legt sie dann ab (`fuellen()` in `sw.js`). Fehlt eine, bleibt
+  alles beim Alten, und der Browser versucht es beim nächsten Öffnen wieder.
+  Die App geht damit auch bei schlechtem Netz sofort auf; hat der Browser den
+  Vorrat weggeräumt, füllt der nächste Aufruf ihn wieder.
+  Beim ersten Öffnen nach einem Update kommt also zuerst die vorige Fassung.
+  Das Skript ganz oben in `index.html` sieht gleich nach einer neuen, und sie
+  lädt sich nach einem Moment selbst: Solange die App nicht angelaufen ist,
+  sofort (das hilft auch, wenn eine Fassung gar nicht anläuft), danach
+  entscheidet `darfNeuLaden()` wie seit Fassung 24. Weil das Neuladen jetzt
+  meist kurz nach dem Öffnen käme, wartet es zusätzlich, solange ein Gespräch
+  gespeichert wird (`schreibt`) oder eine Aufgabe hinausgeht, die auf Netz
+  gewartet hat (`sendetWartende`) – sie startete sonst ein zweites Mal, und
+  jede kostet Geld. Der neue Worker bittet nach zwei Sekunden noch einmal ums
+  Übernehmen: Chromium überhörte die erste Bitte im Versuch bei 6 von 30
+  Updates und ließ ihn dann fünf Minuten warten (mit der zweiten kamen 60 von
+  60 gleich). Sonst derselbe Aufbau wie in Tobis anderen Apps. Geprüft in
+  `tests/update.test.mjs` (Abbruch mitten im Update, halbe Auslieferung, von
+  einem Worker bis v24, weggeräumter Vorrat, ohne Netz, Vorräte der anderen
+  Apps) und in `tests/app.test.mjs` („Neue Fassung mitten im Senden …“), dazu
+  von Hand mit den ausgelieferten Dateien von v24, angemeldet und mit einem
+  Gespräch, in Chromium und WebKit.
 
 ## Was es kostet
 
@@ -458,6 +488,8 @@ echt, mit Deno, wie bei Supabase.
   die API geht, Fehler, Abbruch
 - `tests/app.test.mjs`: die ganze App im Browser, vom Anmelden bis zum
   Abmelden, auch in der schmalen Ansicht
+- `tests/update.test.mjs`: eine neue Fassung kommt auf Geräte, die schon eine
+  haben, mit echtem Service Worker – auch wenn das Netz mittendrin wegbricht
 
 `npm run serve` zeigt die App lokal unter http://localhost:8299/ (mit der
 echten Konfiguration).
@@ -472,11 +504,14 @@ echten Konfiguration).
 Anmeldung selbst, deshalb ist die Prüfung durch die Plattform aus
 (siehe `supabase/config.toml`).
 
-**Neue Fassung der App:** In `js/app.js` `FASSUNG` und in `sw.js` `VERSION`
-zusammen hochzählen (`'24'` und `'v24'`; ein Test prüft, dass sie
-zusammenpassen) – an der neuen `VERSION` merkt die offene App, dass es eine
-neue Fassung gibt. Kommen Dateien dazu oder fallen weg, auch `SHELL` in
-`sw.js` anpassen.
+**Neue Fassung der App:** An drei Stellen zusammen hochzählen: `FASSUNG` in
+`js/app.js` (`'25'`), `VERSION` in `sw.js` (`'v25'`) und die Fassung ganz oben
+in `index.html` (`'v25'`). An der neuen `VERSION` merkt der Browser, dass es
+eine neue Fassung gibt; passt eine der drei nicht, richtet sie sich auf keinem
+Gerät ein (`tests/einheit.test.mjs` vergleicht sie). Kommen Dateien dazu oder
+fallen weg, auch `SHELL` in `sw.js` anpassen. Nach dem Veröffentlichen mit
+einem Browser nachsehen, der die vorige Fassung schon hat – ein frischer merkt
+Fehler beim Update nicht.
 
 ## Dateien
 

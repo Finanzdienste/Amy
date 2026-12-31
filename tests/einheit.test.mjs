@@ -193,16 +193,22 @@ test('Service Worker löscht nur eigene alte Vorräte, nicht die der anderen App
   const { readFile } = await import('node:fs/promises');
   const sw = await readFile(new URL('../sw.js', import.meta.url), 'utf8');
   assert.ok(sw.includes("namen.filter((n) => n.startsWith('fragmal-') && n !== CACHE)"));
-  assert.equal(sw.match(/caches\.delete/g).length, 1);
+  // … und den eigenen, wenn er beim Füllen nicht fertig wurde
+  assert.deepEqual(sw.match(/caches\.delete\([^)]*\)/g).sort(), ['caches.delete(CACHE)', 'caches.delete(n)']);
   assert.match(sw, /const CACHE = `fragmal-\$\{VERSION\}`/);
 });
 
-test('VERSION im Service Worker zählt mit FASSUNG mit – daran merkt die offene App die neue Fassung (Fassung 24)', async () => {
+test('VERSION im Service Worker zählt mit FASSUNG und der Seite mit – daran merkt die offene App die neue Fassung (Fassung 24, 25)', async () => {
   const { readFile } = await import('node:fs/promises');
   const sw = await readFile(new URL('../sw.js', import.meta.url), 'utf8');
   const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  const seite = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   const fassung = app.match(/export const FASSUNG = '(\d+)';/)[1];
+  // Passt eine der drei nicht, richtet sich die neue Fassung auf keinem Gerät ein (fuellen() in sw.js)
   assert.equal(sw.match(/const VERSION = '(v\d+)';/)[1], `v${fassung}`);
+  assert.equal(seite.match(/var SEITE = \{ fassung: '(v\d+)'/)[1], `v${fassung}`, 'die Fassung oben in index.html auch');
   // Und der Worker übernimmt sofort, sonst käme das Neuladen nie
   assert.ok(sw.includes('self.skipWaiting()') && sw.includes('self.clients.claim()'));
+  // … und bittet nach zwei Sekunden noch einmal darum (Fassung 25, der Grund steht in sw.js)
+  assert.ok(sw.includes('setTimeout(() => self.skipWaiting(), 2000)'));
 });
