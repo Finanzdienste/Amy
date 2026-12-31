@@ -25,7 +25,7 @@ import {
 } from './einfuehrung.js';
 
 // Zusammen mit VERSION in sw.js und der Fassung oben in index.html hochzählen (tests/einheit.test.mjs prüft das)
-export const FASSUNG = '25';
+export const FASSUNG = '26';
 fassungSetzen(FASSUNG);
 
 const BEGRUESST = 'fragmal.begruesst';
@@ -1623,25 +1623,41 @@ async function merkeWartende() {
 }
 
 /* Ohne Netz gestartete Aufgaben gehen los, sobald wieder Netz da ist – jede
- * genau einmal. */
+ * genau einmal (Fassung 26, 31.12.2026): Jeder Versuch trägt die Kennung vom
+ * ersten. Ging der doch durch und nur seine Antwort kam nicht an, oder ging die
+ * App in dem Moment zu, gibt die Funktion die Aufgabe zurück, die schon läuft
+ * (supabase/functions/amy-chat/agenten.ts). Bis Fassung 25 startete sie dann
+ * ein zweites Mal. */
+const AUFGABE_NOCHMAL = Number(globalThis.AUFGABE_NOCHMAL_MS) || 15_000;
+let nochmalUhr = 0;
 let sendetWartende = false;
 async function wartendeSenden() {
-  if (sendetWartende || !zustand.wartend.length) return;
+  if (sendetWartende || !zustand.wartend.length || !sitzung()) return;
   sendetWartende = true;
+  clearTimeout(nochmalUhr);
   try {
     for (const w of [...zustand.wartend]) {
+      // Während die vorige hinausging, kann hier „Nicht senden“ getippt worden sein
+      if (!zustand.wartend.some((x) => x.sitzung === w.sitzung)) continue;
       let d;
       try {
-        d = await codeAnfrage(w.daten);
+        // Einträge aus Fassung 25 haben noch keine Kennung, ihre Nummer auf dem Gerät tut es auch
+        d = await codeAnfrage({ ...w.daten, kennung: w.daten.kennung ?? w.sitzung });
       } catch (fehler) {
         if (fehler.ohneNetz) break;
+        if (fehler.spaeter) {
+          // Offen, ob sie schon läuft: Sie bleibt stehen und fragt gleich wieder
+          nochmalSpaeter();
+          continue;
+        }
         zustand.aufgabenFehler = `„${w.titel}“ ließ sich nicht starten: ${fehler.message}`;
       }
       zustand.wartend = zustand.wartend.filter((x) => x.sitzung !== w.sitzung);
       await merkeWartende();
       if (d) {
-        zustand.aufgaben = [{ sitzung: d.sitzung, titel: d.titel, modell: w.modell, erstellt: new Date().toISOString(),
-          status: 'laeuft', kosten: 0, archiviert: false, plan: null }, ...(zustand.aufgaben ?? []).filter((x) => x.sitzung !== d.sitzung)];
+        // Lief sie schon, ist sie vielleicht auch schon fertig
+        zustand.aufgaben = [{ sitzung: d.sitzung, titel: d.titel, modell: w.modell, erstellt: d.erstellt ?? new Date().toISOString(),
+          status: d.status ?? 'laeuft', kosten: 0, archiviert: false, plan: null }, ...(zustand.aufgaben ?? []).filter((x) => x.sitzung !== d.sitzung)];
       }
       if (zustand.ansicht?.aufgabe === w.sitzung) {
         codeOeffnen(d ? { aufgabe: d.sitzung } : 'code');
@@ -1653,21 +1669,27 @@ async function wartendeSenden() {
   zeichneCode();
 }
 
+function nochmalSpaeter() {
+  clearTimeout(nochmalUhr);
+  nochmalUhr = setTimeout(wartendeSenden, AUFGABE_NOCHMAL);
+}
+
 async function aufgabeStarten(text) {
   const { modell, aufwand } = aktuelleWahl();
-  const daten = { art: 'aufgabe-start', text, modell, aufwand, ueberMich: zustand.ueberMich, datum: heute() };
+  const daten = { art: 'aufgabe-start', kennung: neueId(), text, modell, aufwand, ueberMich: zustand.ueberMich, datum: heute() };
   try {
     const d = await codeAnfrage(daten);
     zustand.aufgaben = [{ sitzung: d.sitzung, titel: d.titel, modell, erstellt: new Date().toISOString(),
       status: 'laeuft', kosten: 0, archiviert: false, plan: null }, ...(zustand.aufgaben ?? [])];
     codeOeffnen({ aufgabe: d.sitzung });
   } catch (fehler) {
-    if (!fehler.ohneNetz) {
+    if (!fehler.ohneNetz && !fehler.spaeter) {
       zustand.aufgabenFehler = fehler.message;
       $('#frage').value = text;
       zeichneCode();
       return;
     }
+    if (fehler.spaeter) nochmalSpaeter();
     const w = { sitzung: `lokal-${neueId()}`, titel: titelAus(text), text, daten, modell,
       erstellt: new Date().toISOString(), status: 'offline', kosten: 0, archiviert: false, plan: null };
     zustand.wartend.unshift(w);

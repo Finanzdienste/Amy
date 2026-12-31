@@ -126,8 +126,15 @@ export async function starteAttrappe() {
   // Stapel-Aufträge (Message Batches): id → { params, abfragen, abgebrochen }.
   // Ein Auftrag gilt nach `stapelRunden` Abfragen als fertig.
   const stapel = new Map();
-  const steuerung = { stapelRunden: 1, agentRunden: 1 };
-  const tabellen = { aufgaben: [], plaene: [], einstellung: [] };
+  // sitzungen: was beim Anlegen der nächsten Sitzungen passiert, der Reihe nach –
+  //   { warten: ms }      dauert so lange
+  //   { status: 529 }     abgelehnt, es entsteht keine
+  //   { status: 500, trotzdem: true }  ein Fehler, aber entstanden ist sie
+  //   { verloren: true }  sie entsteht, aber die Antwort kommt nicht an
+  // ohneListe: 503        die Liste der Sitzungen antwortet mit diesem Fehler
+  // kaputt: { starts: 500 }  eine Tabelle antwortet mit diesem Fehler
+  const steuerung = { stapelRunden: 1, agentRunden: 1, sitzungen: [], ohneListe: null, kaputt: {} };
+  const tabellen = { aufgaben: [], plaene: [], einstellung: [], starts: [] };
   // Managed Agents: Umgebungen, Agenten, Sitzungen mit ihren Ereignissen,
   // geplante Aufgaben (deployments) und ihre Läufe
   const agenten = { umgebungen: [], agenten: [], sitzungen: new Map(), plaene: new Map(), laeufe: [], gesendet: [] };
@@ -162,7 +169,7 @@ export async function starteAttrappe() {
   };
   const neueSitzung = (body) => {
     const id = `sesn_test${++agentNr}`;
-    const s = { id, status: 'idle', ereignisse: [], body, kosten: 0, runden: 0 };
+    const s = { id, status: 'idle', ereignisse: [], body, kosten: 0, runden: 0, erstellt: new Date().toISOString() };
     agenten.sitzungen.set(id, s);
     for (const e of body.initial_events || []) {
       evt(s, e);
@@ -170,7 +177,7 @@ export async function starteAttrappe() {
     }
     return s;
   };
-  const sitzungJson = (s) => ({ id: s.id, type: 'session', status: s.status, usage: { list_cost: { amount: String(s.kosten), currency: 'USD' } } });
+  const sitzungJson = (s) => ({ id: s.id, type: 'session', status: s.status, metadata: s.body.metadata ?? {}, created_at: s.erstellt, usage: { list_cost: { amount: String(s.kosten), currency: 'USD' } } });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -274,12 +281,16 @@ export async function starteAttrappe() {
       }
       // Einfache Tabellen für die Agenten: Filter eq., Einfügen (auch mehrere,
       // on_conflict ignorieren/zusammenführen), Ändern, Löschen
-      const tabelle = { '/rest/v1/fragmal_aufgaben': ['aufgaben', 'sitzung'], '/rest/v1/fragmal_plaene': ['plaene', 'id'], '/rest/v1/fragmal_einstellung': ['einstellung', 'schluessel'] }[url.pathname];
+      const tabelle = {
+        '/rest/v1/fragmal_aufgaben': ['aufgaben', ['sitzung']], '/rest/v1/fragmal_plaene': ['plaene', ['id']],
+        '/rest/v1/fragmal_einstellung': ['einstellung', ['schluessel']], '/rest/v1/fragmal_starts': ['starts', ['nutzer', 'kennung']],
+      }[url.pathname];
       if (tabelle) {
         const [name, schluessel] = tabelle;
+        if (steuerung.kaputt[name]) { json(steuerung.kaputt[name], { message: 'Probe' }); return; }
         const zeilen = tabellen[name];
-        const filter = [...url.searchParams].filter(([k, v]) => !['select', 'order', 'limit', 'on_conflict'].includes(k) && v.startsWith('eq.'));
-        const passt = (z) => filter.every(([k, v]) => String(z[k]) === v.slice(3));
+        const filter = [...url.searchParams].filter(([k, v]) => !['select', 'order', 'limit', 'on_conflict'].includes(k) && (v.startsWith('eq.') || v === 'is.null'));
+        const passt = (z) => filter.every(([k, v]) => (v === 'is.null' ? z[k] == null : String(z[k]) === v.slice(3)));
         if (req.method === 'GET') {
           let liste = zeilen.filter(passt);
           if ((url.searchParams.get('order') || '').startsWith('erstellt.desc')) liste = [...liste].reverse();
@@ -288,15 +299,19 @@ export async function starteAttrappe() {
         }
         if (req.method === 'POST') {
           const prefer = req.headers.prefer || '';
+          const neu = [];
           for (const d of [].concat(daten)) {
-            const da = zeilen.find((z) => z[schluessel] === d[schluessel]);
+            const da = zeilen.find((z) => schluessel.every((k) => z[k] === d[k]));
             if (da) {
               if (prefer.includes('merge-duplicates')) Object.assign(da, d);
               else if (!prefer.includes('ignore-duplicates')) { json(409, { message: 'doppelt' }); return; }
               continue;
             }
-            zeilen.push({ erstellt: new Date().toISOString(), status: 'laeuft', kosten_usd: 0, archiviert: false, plan: null, titel: '', ...d });
+            neu.push(name === 'starts' ? { versuch: new Date().toISOString(), sitzung: null, ...d }
+              : { erstellt: new Date().toISOString(), status: 'laeuft', kosten_usd: 0, archiviert: false, plan: null, titel: '', ...d });
+            zeilen.push(neu.at(-1));
           }
+          if (prefer.includes('return=representation')) { json(201, neu); return; }
           res.writeHead(201);
           res.end();
           return;
@@ -383,8 +398,28 @@ export async function starteAttrappe() {
         return;
       }
       if (p === '/v1/sessions' && req.method === 'POST') {
+        const wie = steuerung.sitzungen.shift() ?? {};
+        if (wie.trotzdem) neueSitzung(body);
+        if (wie.status) { json(wie.status, { type: 'error', error: { type: 'fehler', message: `Probe ${wie.status}` } }); return; }
+        if (wie.warten) await new Promise((r) => setTimeout(r, wie.warten));
         const s = neueSitzung(body);
+        if (wie.verloren) {
+          // Erst nach dem Anfang der Antwort abbrechen: Käme gar nichts, schickte Denos fetch die Anfrage selbst noch einmal
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.write('{"id":');
+          setTimeout(() => req.socket.destroy(), 20);
+          return;
+        }
         json(200, sitzungJson(s));
+        return;
+      }
+      if (p === '/v1/sessions' && req.method === 'GET') {
+        if (steuerung.ohneListe) { json(steuerung.ohneListe, { type: 'error', error: { type: 'api_error', message: 'Probe' } }); return; }
+        const ab = Date.parse(url.searchParams.get('created_at[gte]') ?? 0);
+        // Neueste zuerst, wie die echte API; zwei je Seite, damit auch das Blättern vorkommt
+        const alle = [...agenten.sitzungen.values()].filter((s) => Date.parse(s.erstellt) >= ab).reverse();
+        const von = Number(url.searchParams.get('page') ?? 0);
+        json(200, { data: alle.slice(von, von + 2).map(sitzungJson), next_page: von + 2 < alle.length ? String(von + 2) : null, prev_page: null });
         return;
       }
       const sp = p.match(/^\/v1\/sessions\/(sesn_\w+)(\/events)?$/);

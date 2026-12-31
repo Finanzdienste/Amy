@@ -1700,3 +1700,117 @@ test('Bereich Code (27.12.2026): Aufgabe starten, Verlauf, Erlauben, Datei, Arch
   assert.deepEqual(fehler, []);
   await kontext.close();
 });
+
+test('Genau einmal (Fassung 26, 31.12.2026): App zu beim Abschicken, Antwort verloren, „Nicht senden“ mittendrin, Start offen', async () => {
+  // Tobi, 31.12.2026: „Ja mach“ auf „Eine Aufgabe, die ohne Netz gestellt wurde, kann doppelt starten. Das passiert, wenn
+  // die App genau in dem Moment zugeht, in dem die Aufgabe rausgeht.“
+  const warte = (ms) => new Promise((r) => setTimeout(r, ms));
+  const { seite: erste, kontext, fehler } = await neueSeite({ viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true });
+  await kontext.addInitScript(() => { globalThis.AUFGABE_NOCHMAL_MS = 400; });
+  const istStart = (r) => /"aufgabe-start"/.test(r.request().postData() || '');
+  const antworte = (r, status, koerper) => r.fulfill({ status, headers: { 'access-control-allow-origin': '*' }, body: koerper });
+  const gestartet = (text) => [...attrappe.agenten.sitzungen.values()].filter((s) => s.body.initial_events[0].content[0].text === text).length;
+  const neue = async () => {
+    const s = await kontext.newPage();
+    s.on('pageerror', (e) => fehler.push(String(e)));
+    return s;
+  };
+  try {
+    await melde(erste, 'amy@test.de', 'geheim-amy');
+    if (await erste.locator('#neuigkeit[open]').count()) await erste.click('#neuigkeit button[value=ok]');
+
+    // Im Funkloch gestellt, dann ist die App zu. Beim nächsten Öffnen geht die Aufgabe hinaus und kommt bei der Funktion
+    // an – aber da ist die App schon wieder zu und erfährt es nicht
+    await erste.click('#tabs [data-act=tab-code]');
+    await kontext.setOffline(true);
+    await erste.fill('#frage', 'App zu beim Abschicken');
+    await erste.click('#senden');
+    await erste.waitForSelector('.code-karte:has-text("Wartet auf Netz")');
+    await erste.goto('about:blank');
+    await erste.close();
+    await kontext.setOffline(false);
+    const zweite = await neue();
+    const angekommen = new Promise((ok) => {
+      zweite.route(funktion.url, async (r) => {
+        if (!istStart(r)) return r.continue();
+        await r.fetch();
+        ok();
+      });
+    });
+    await zweite.goto(`${statisch.url}/`);
+    await angekommen;
+    await zweite.close();
+    assert.equal(gestartet('App zu beim Abschicken'), 1);
+
+    const seite = await neue();
+    await seite.goto(`${statisch.url}/`);
+    await seite.click('#tabs [data-act=tab-code]');
+    await seite.waitForSelector('.aufgabe-zeile:has-text("App zu beim Abschicken") .status-punkt:not(.wartet)');
+    await warte(500);
+    assert.equal(gestartet('App zu beim Abschicken'), 1, 'startet nicht noch einmal');
+    assert.equal(await seite.locator('.aufgabe-zeile:has-text("App zu beim Abschicken")').count(), 1, 'und steht einmal in der Liste');
+
+    // Mit Netz gestellt, aber die Antwort geht unterwegs verloren
+    await seite.route(funktion.url, async (r) => {
+      if (!istStart(r)) return r.continue();
+      await r.fetch();
+      return r.abort();
+    });
+    await seite.fill('#frage', 'Antwort verloren');
+    await seite.click('#senden');
+    await seite.waitForSelector('.code-karte:has-text("Wartet auf Netz")');
+    assert.equal(gestartet('Antwort verloren'), 1);
+    await seite.unroute(funktion.url);
+    await seite.evaluate(() => dispatchEvent(new Event('online')));
+    await seite.waitForSelector('.von-claude:has-text("Erledigt: Antwort verloren")');
+    assert.equal(gestartet('Antwort verloren'), 1);
+
+    // Ob sie läuft, ist offen: einmal sagt es die Funktion, einmal kommt nur ein Fehler vom Server davor. Sie bleibt
+    // stehen und fragt von selbst wieder
+    const offen = [[503, '{"fehler":"Noch nicht sicher gestartet.","spaeter":true}'], [504, 'Gateway Timeout']];
+    await seite.route(funktion.url, (r) => (istStart(r) && offen.length ? antworte(r, ...offen.shift()) : r.continue()));
+    await seite.click('.kopf [data-act=tab-code]');
+    await seite.waitForSelector('.code-seite');
+    await seite.fill('#frage', 'Erst offen');
+    await seite.click('#senden');
+    await seite.waitForSelector('.von-claude:has-text("Erledigt: Erst offen")');
+    assert.deepEqual([offen.length, gestartet('Erst offen')], [0, 1]);
+
+    // Ein klarer Fehler: Der Text steht wieder im Feld, und nichts wartet
+    await seite.unroute(funktion.url);
+    await seite.route(funktion.url, (r) => (istStart(r) ? antworte(r, 502, '{"fehler":"Das API-Guthaben ist aufgebraucht."}') : r.continue()));
+    await seite.click('.kopf [data-act=tab-code]');
+    await seite.waitForSelector('.code-seite');
+    await seite.fill('#frage', 'Geht nicht');
+    await seite.click('#senden');
+    await seite.waitForSelector('.code-seite:has-text("Das API-Guthaben ist aufgebraucht.")');
+    assert.equal(await seite.inputValue('#frage'), 'Geht nicht');
+    assert.equal(await seite.locator('.status-punkt.wartet').count(), 0);
+
+    // Zwei warten. Während die eine hinausgeht, tippt sie bei der anderen „Nicht senden“ – dann startet die auch nicht
+    await seite.unroute(funktion.url);
+    await kontext.setOffline(true);
+    for (const text of ['Doch nicht', 'Diese schon']) {
+      await seite.fill('#frage', text);
+      await seite.click('#senden');
+      await seite.waitForSelector('.code-karte:has-text("Wartet auf Netz")');
+      await seite.click('.kopf [data-act=tab-code]');
+      await seite.waitForSelector(`.aufgabe-zeile:has-text("${text}"):has-text("wartet auf Netz")`);
+    }
+    await seite.route(funktion.url, async (r) => {
+      if (istStart(r)) await warte(1500);
+      return r.continue();
+    });
+    await seite.click('.aufgabe-zeile:has-text("Doch nicht")');
+    await kontext.setOffline(false);
+    await warte(300);
+    await seite.click('[data-act=aufgabe-nicht-senden]');
+    await seite.waitForSelector('.aufgabe-zeile:has-text("Diese schon") .status-punkt:not(.wartet)');
+    await warte(2000);
+    assert.deepEqual([gestartet('Diese schon'), gestartet('Doch nicht')], [1, 0]);
+    assert.deepEqual(fehler, []);
+  } finally {
+    await kontext.close();
+    attrappe.tabellen.aufgaben.length = 0;
+  }
+});
